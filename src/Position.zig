@@ -50,7 +50,7 @@ pub const State = struct {
     repetition: u32,
 };
 
-/// Returns the square of the king of `color` in `position`. Requires exactly one king of `color`.
+/// Returns the square of the king of `color` in `position`.
 pub fn kingSquare(position: *const Position, color: Color) Square {
     std.debug.assert(@popCount(position.pieceOccupancy(color, .king)) == 1);
 
