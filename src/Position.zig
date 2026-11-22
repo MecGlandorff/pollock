@@ -29,7 +29,7 @@ game_ply: usize,
 side_to_move: Color,
 chess960: bool,
 
-/// Per-move state that cannot be recomputed on undo, or is expensive to.
+/// Per-move state that cannot, or is expensive, to be recomputed on undo.
 pub const State = struct {
     previous_state: ?*const State,
     /// Opponent pieces giving check to the side to move.
