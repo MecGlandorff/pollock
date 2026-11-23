@@ -46,6 +46,12 @@ test "Chess960 rights retain the selected rook and orthodox UCI rejects an inner
     _ = try inner.setFen(&inner_state, pieces ++ "F - 0 1", false);
     try std.testing.expectEqual(pollock.Castling.none, inner_state.castling_rights);
 
+    const inner_key = inner.zobristKey();
+    _ = try inner.setFenAutoVariant(&inner_state, pieces ++ "F - 0 1");
+    try std.testing.expectEqual(inner_key, inner.zobristKey());
+    _ = try inner.setFen(&inner_state, pieces ++ "F - 0 1", false);
+    try std.testing.expectEqual(pollock.Castling.none, inner_state.castling_rights);
+
     const outer_key = outer.zobristKey();
     _ = try outer.setFen(&outer_state, pieces ++ "KK - 0 1", true);
     try std.testing.expectEqual(outer_key, outer.zobristKey());
