@@ -2,6 +2,9 @@ const std = @import("std");
 const Io = std.Io;
 
 const pollock = @import("pollock");
+const Move = pollock.Move;
+const move_gen = pollock.move_generation;
+const MoveList = move_gen.MoveList;
 const Position = pollock.Position;
 
 fn readFen(position: *Position, state: *Position.State, fen: []const u8) !void {

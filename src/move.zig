@@ -2,7 +2,6 @@ const std = @import("std");
 
 const pollock = @import("pollock");
 const Piece = pollock.Piece;
-const Position = pollock.Position;
 const Square = pollock.Square;
 
 /// A move packed into 16 bits:
