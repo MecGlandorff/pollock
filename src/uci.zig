@@ -1,9 +1,9 @@
 //! Standard-chess UCI session. Search runs on a worker so stop and isready stay responsive.
 const std = @import("std");
 const p = @import("pollock");
-const mg = p.movegen;
+const game_io = p.uci_position;
 const search = p.search;
-const Network = p.nnue.Network;
+const Network = p.wide_nnue.Network;
 const Io = std.Io;
 
 const Output = struct {
@@ -19,8 +19,8 @@ const Output = struct {
     }
 };
 
-pub fn loadWeights(io: Io, allocator: std.mem.Allocator, path: []const u8) !Network {
-    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 * 1024 * 1024));
+pub fn loadWeights(io: Io, allocator: std.mem.Allocator, path: []const u8) !*Network {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(16 * 1024 * 1024));
     defer allocator.free(bytes);
     return Network.load(allocator, bytes);
 }
@@ -32,23 +32,15 @@ const Session = struct {
     allocator: std.mem.Allocator,
     output: Output,
     engine: search.Engine,
-    network: ?Network,
-    board: mg.Board = .{},
-    past: [128]u64 = undefined,
-    past_count: usize = 0,
+    network: ?*Network,
+    game: game_io.Game,
     last_position: [64 * 1024]u8 = undefined,
     last_length: usize = 0,
-    last_has_moves: bool = false,
     move_overhead_ms: i64 = 35,
     worker: ?std.Thread = null,
-    root_moves: mg.List = .{},
+    root_moves: [p.Move.max_moves]p.Move = undefined,
     // Written by an infinite-search worker and consumed only after joining it.
     pending_result: ?search.Result = null,
-
-    fn net(self: *Session) ?*const Network {
-        if (self.network) |*n| return n;
-        return null;
-    }
 
     fn stop(self: *Session) void {
         if (self.worker) |thread| {
@@ -62,64 +54,25 @@ const Session = struct {
         }
     }
 
-    fn position(self: *Session, text: []const u8, remember: bool) !void {
+    fn position(self: *Session, text: []const u8) !void {
         if (text.len > self.last_position.len) return error.PositionTooLong;
         const cached = self.last_position[0..self.last_length];
-        if (remember and std.mem.eql(u8, text, cached) and cached.len != 0) return;
-        const extends_cached = remember and cached.len > 0 and text.len > cached.len and
-            std.mem.startsWith(u8, text, cached) and std.ascii.isWhitespace(text[cached.len]);
-        var current: mg.Board = undefined;
-        var past: [128]u64 = undefined;
-        var count: usize = 0;
-        var has_moves = false;
-        var rest: []const u8 = undefined;
-        if (extends_cached) {
-            current = self.board;
-            count = self.past_count;
-            @memcpy(past[0..count], self.past[0..count]);
-            rest = std.mem.trim(u8, text[cached.len..], " \t");
-            has_moves = self.last_has_moves;
+        if (cached.len != 0 and std.mem.eql(u8, text, cached)) return;
+        if (cached.len != 0 and text.len > cached.len and std.mem.startsWith(u8, text, cached) and std.ascii.isWhitespace(text[cached.len])) {
+            try self.game.extend(text[cached.len..]);
         } else {
-            var original: p.Position = undefined;
-            var info: p.Position.Info = undefined;
-            if (std.mem.eql(u8, text, "startpos") or std.mem.startsWith(u8, text, "startpos ")) {
-                original.setStartPosition(&info);
-                rest = std.mem.trim(u8, text["startpos".len..], " \t");
-            } else if (std.mem.startsWith(u8, text, "fen ")) {
-                rest = try original.setFen(&info, text[4..], null);
-                rest = std.mem.trim(u8, rest, " \t");
-            } else return error.InvalidPosition;
-            current = try mg.Board.fromPosition(&original, self.net());
+            var next = game_io.Game.init(self.allocator);
+            errdefer next.deinit();
+            try next.parse(text);
+            self.game.deinit();
+            self.game = next;
         }
-        if (rest.len != 0) {
-            var tok = std.mem.tokenizeAny(u8, rest, " \t");
-            if (!has_moves and !std.mem.eql(u8, tok.next() orelse return error.ExpectedMoves, "moves")) return error.ExpectedMoves;
-            has_moves = true;
-            while (tok.next()) |notation| {
-                const next = mg.playUci(&current, notation, self.net()) orelse return error.IllegalMove;
-                if (next.halfmove == 0) count = 0 else {
-                    if (count == past.len) {
-                        @memmove(past[0 .. past.len - 1], past[1..]);
-                        count -= 1;
-                    }
-                    past[count] = current.hash;
-                    count += 1;
-                }
-                current = next;
-            }
-        }
-        self.board = current;
-        @memcpy(self.past[0..count], past[0..count]);
-        self.past_count = count;
-        if (remember) {
-            @memcpy(self.last_position[0..text.len], text);
-            self.last_length = text.len;
-            self.last_has_moves = has_moves;
-        }
+        @memcpy(self.last_position[0..text.len], text);
+        self.last_length = text.len;
     }
 
     fn bestmoveName(result: search.Result, buf: *[5]u8) []const u8 {
-        return if (result.best) |move| mg.uciName(move, buf) else "0000";
+        return if (result.best) |move| game_io.name(move, buf) else "0000";
     }
 
     fn sendBestmove(self: *Session, result: search.Result) void {
@@ -128,7 +81,9 @@ const Session = struct {
     }
 
     fn run(self: *Session, limits: search.Limits, infinite: bool) void {
-        const r = self.engine.run(self.board, self.net(), self.past[0..self.past_count], limits);
+        var past: [128]u64 = undefined;
+        const previous = self.game.previousKeys(&past);
+        const r = self.engine.run(&self.game.board, self.network, previous, limits);
         var buf: [5]u8 = undefined;
         const move = bestmoveName(r, &buf);
         const nps = r.nodes * 1000 / @as(u64, @intCast(@max(1, r.elapsed)));
@@ -148,7 +103,7 @@ const Session = struct {
         self.stop();
         var limits: search.Limits = .{};
         var infinite = false;
-        self.root_moves.len = 0;
+        var root_count: usize = 0;
         var remaining: [2]i64 = .{ -1, -1 };
         var inc: [2]i64 = .{ 0, 0 };
         var movetime: i64 = -1;
@@ -162,18 +117,19 @@ const Session = struct {
                     continue;
                 },
                 .searchmoves => {
-                    var generated: mg.List = .{};
-                    self.board.generate(false, &generated);
+                    var buffer: [p.Move.max_moves]p.Move = undefined;
+                    var generated: p.movegen.MoveList = .initBuffer(&buffer);
+                    p.movegen.generateLegalMoves(&self.game.board, &generated, .all);
                     while (tok.peek()) |name| {
                         if (std.meta.stringToEnum(GoOption, name) != null) break;
                         _ = tok.next();
-                        const move = generated.findUci(name) orelse continue;
-                        if (!self.root_moves.contains(move)) {
-                            self.root_moves.moves[self.root_moves.len] = move;
-                            self.root_moves.len += 1;
+                        const move = game_io.findMove(generated.items, name) orelse continue;
+                        if (std.mem.indexOfScalar(p.Move, self.root_moves[0..root_count], move) == null) {
+                            self.root_moves[root_count] = move;
+                            root_count += 1;
                         }
                     }
-                    limits.root_moves = &self.root_moves;
+                    limits.root_moves = self.root_moves[0..root_count];
                     continue;
                 },
                 .ponder, .mate => return error.UnsupportedGoOption,
@@ -193,14 +149,16 @@ const Session = struct {
                 else => unreachable,
             }
         }
+        const side = @backingInt(self.game.board.sideToMove());
         if (movetime >= 0) {
             limits.hard_ms = @max(1, movetime - @min(10, @divTrunc(movetime, 12)));
             limits.soft_ms = limits.hard_ms;
-        } else if (remaining[self.board.side] >= 0) {
-            const t = remaining[self.board.side];
+        } else if (remaining[side] >= 0) {
+            limits.adapt_game_clock = limits.root_moves == null;
+            const t = remaining[side];
             const reserve = @max(self.move_overhead_ms, @min(75, @divTrunc(t, 12)));
             const available = @max(1, t - reserve);
-            const ideal = @divTrunc(available, mtg) + @divTrunc(3 * inc[self.board.side], 4);
+            const ideal = @divTrunc(available, mtg) + @divTrunc(3 * inc[side], 4);
             limits.soft_ms = std.math.clamp(ideal, 1, @max(1, @divTrunc(available, 2)));
             limits.hard_ms = @min(available, @max(limits.soft_ms + 2, limits.soft_ms * 3));
         }
@@ -225,32 +183,34 @@ const Session = struct {
             self.move_overhead_ms = overhead;
         } else if (std.ascii.eqlIgnoreCase(name, "EvalFile")) {
             const next = if (std.mem.eql(u8, value, "<empty>")) null else try loadWeights(self.io, self.allocator, value);
-            if (self.network) |*old| old.deinit(self.allocator);
+            if (self.network) |old_net| self.allocator.destroy(old_net);
             self.network = next;
-            try self.position(self.last_position[0..self.last_length], false);
             self.engine.reset();
         } else return error.UnknownOption;
     }
 
     fn command(self: *Session, line: []const u8) !bool {
-        if (std.mem.eql(u8, line, "uci")) {
-            self.output.send("id name Pollock Zig\nid author Pollock\noption name Hash type spin default 16 min 1 max 256\noption name EvalFile type string default <empty>\noption name Move Overhead type spin default 35 min 0 max 1000\nuciok\n", .{});
-        } else if (std.mem.eql(u8, line, "isready")) {
+        var tokens = std.mem.tokenizeAny(u8, line, " \t");
+        const verb = tokens.next() orelse return true;
+        if (std.mem.eql(u8, verb, "uci")) {
+            self.output.send("id name Pollock mec_3400\nid author Pollock\noption name Hash type spin default 16 min 1 max 256\noption name EvalFile type string default <empty>\noption name Move Overhead type spin default 35 min 0 max 1000\nuciok\n", .{});
+        } else if (std.mem.eql(u8, verb, "isready")) {
             self.output.send("readyok\n", .{});
-        } else if (std.mem.eql(u8, line, "ucinewgame")) {
+        } else if (std.mem.eql(u8, verb, "ucinewgame")) {
             self.stop();
             self.engine.reset();
-            try self.position("startpos", true);
-        } else if (std.mem.startsWith(u8, line, "position ")) {
+            try self.position("startpos");
+        } else if (std.mem.eql(u8, verb, "position")) {
             self.stop();
-            try self.position(line[9..], true);
-        } else if (std.mem.eql(u8, line, "go") or std.mem.startsWith(u8, line, "go ")) {
-            try self.go(line[2..]);
-        } else if (std.mem.eql(u8, line, "stop")) {
+            try self.position(tokens.rest());
+        } else if (std.mem.eql(u8, verb, "go")) {
+            try self.go(tokens.rest());
+        } else if (std.mem.eql(u8, verb, "stop")) {
             self.stop();
-        } else if (std.mem.startsWith(u8, line, "setoption name ")) {
-            try self.setOption(line[15..]);
-        } else if (std.mem.eql(u8, line, "quit")) return false;
+        } else if (std.mem.eql(u8, verb, "setoption")) {
+            if (!std.mem.eql(u8, tokens.next() orelse return error.InvalidOption, "name")) return error.InvalidOption;
+            try self.setOption(tokens.rest());
+        } else if (std.mem.eql(u8, verb, "quit")) return false;
         return true;
     }
 };
@@ -264,11 +224,10 @@ fn createTable(allocator: std.mem.Allocator, mb: usize) ![]search.Entry {
     return entries;
 }
 
-pub fn loop(io: Io, writer: *Io.Writer, initial_net: ?Network) !void {
+pub fn loop(io: Io, writer: *Io.Writer, initial_net: ?*Network) !void {
     const allocator = std.heap.page_allocator;
-    var owned_net = initial_net;
     const table = createTable(allocator, 16) catch |err| {
-        if (owned_net) |*net| net.deinit(allocator);
+        if (initial_net) |net| allocator.destroy(net);
         return err;
     };
     var session = Session{
@@ -276,12 +235,14 @@ pub fn loop(io: Io, writer: *Io.Writer, initial_net: ?Network) !void {
         .allocator = allocator,
         .output = .{ .io = io, .writer = writer },
         .engine = .{ .io = io, .table = table },
-        .network = owned_net,
+        .network = initial_net,
+        .game = game_io.Game.init(allocator),
     };
     defer allocator.free(session.engine.table);
-    defer if (session.network) |*net| net.deinit(allocator);
+    defer if (session.network) |net| allocator.destroy(net);
+    defer session.game.deinit();
     defer session.stop();
-    try session.position("startpos", true);
+    try session.position("startpos");
     var input_buf: [128 * 1024]u8 = undefined;
     var input = Io.File.stdin().reader(io, &input_buf);
     while (try input.interface.takeDelimiter('\n')) |raw| {

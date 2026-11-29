@@ -3,8 +3,10 @@
 const std = @import("std");
 const pollock = @import("pollock");
 
-const KingNetwork = @import("king_nnue.zig").Network;
+const king = @import("king_nnue.zig");
+const KingNetwork = king.Network;
 const wide = @import("wide_nnue.zig");
+const board_eval = @import("board_eval.zig");
 const ScoreUnit = enum { centipawns, outcome_per_mille };
 const hidden_size = 16;
 const Layer = Accumulator(hidden_size);
@@ -68,9 +70,32 @@ pub const Network = struct {
     }
 
     pub fn refreshChecked(net: *const Network, position: *const pollock.Position) !Layer {
-        if (net.king_net != null or net.wide_net != null) {
-            const board = try pollock.movegen.Board.fromPosition(position, net);
-            return .{ .perspectives = .{ board.neuralScoreFor(net, 0), board.neuralScoreFor(net, 1) } };
+        if (net.wide_net) |n| {
+            try board_eval.validate(position);
+            const acc = board_eval.refresh(position, n);
+            const count = @popCount(position.totalOccupancy());
+            return .{ .perspectives = .{ n.score(&acc.wide, acc.balance, count, 0), n.score(&acc.wide, acc.balance, count, 1) } };
+        }
+        if (net.king_net) |n| {
+            var acc: king.Acc = .{};
+            const squares = board_eval.squareCodes(position);
+            var material_cp: i32 = 0;
+            var phase_count: u8 = 0;
+            inline for (std.enums.values(pollock.Color)) |side| {
+                if (@popCount(position.pieceOccupancy(side, .king)) != 1) return error.InvalidKings;
+                n.refresh(&acc, @backingInt(side), @backingInt(position.kingSquare(side)), &squares);
+                inline for (std.enums.values(pollock.Piece.Type)) |kind| {
+                    const count = @popCount(position.pieceOccupancy(side, kind));
+                    const mat = king.material[@backingInt(kind)] * @as(i32, count);
+                    material_cp += if (side == .white) mat else -mat;
+                    phase_count += @as(u8, count) * king.phase_weight[@backingInt(kind)];
+                }
+            }
+            if (n.pawn_weights) |*weights| {
+                const scores = @import("pawn_terms.zig").score(weights, position.pieceOccupancy(.white, .pawn), position.pieceOccupancy(.black, .pawn));
+                material_cp += scores[KingNetwork.phaseIndex(phase_count)];
+            }
+            return .{ .perspectives = .{ n.score(&acc, material_cp, phase_count, 0), n.score(&acc, material_cp, phase_count, 1) } };
         }
 
         var active: [64]usize = undefined;
@@ -92,7 +117,7 @@ pub const Network = struct {
     }
 
     pub fn updateChecked(net: *const Network, layer: *Layer, before: *const pollock.Position, after: *const pollock.Position) !void {
-        // Arbitrary FEN pairs can change either king's frame. Search updates known moves in Board.child.
+        // Arbitrary FEN pairs can change either king's frame. Search updates a known move in board_eval.
         if (net.king_net != null or net.wide_net != null) {
             layer.* = try net.refreshChecked(after);
             return;

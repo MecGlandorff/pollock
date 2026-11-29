@@ -1,5 +1,2 @@
-/.zig-cache
-/zig-out
-/runs/
-/research/nnue_v0/.venv/
-/research/nnue_v0/__pycache__/
+/.zig-cache/
+/zig-out/

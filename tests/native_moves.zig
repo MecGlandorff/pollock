@@ -2,12 +2,31 @@ const std = @import("std");
 const p = @import("pollock");
 const mg = p.movegen;
 
-fn parse(fen: []const u8, net: ?*const p.nnue.Network) !mg.Board {
+fn parse(fen: []const u8, state: *p.Position.State) !p.Position {
     var pos: p.Position = undefined;
-    var info: p.Position.Info = undefined;
-    const rest = try pos.setFen(&info, fen, null);
+    const rest = try pos.setFen(state, fen, false);
     try std.testing.expect(rest.len == 0);
-    return mg.Board.fromPosition(&pos, net);
+    return pos;
+}
+
+fn legalMove(pos: *p.Position, notation: []const u8) !p.Move {
+    var storage: [p.Move.max_moves]p.Move = undefined;
+    var moves: mg.MoveList = .initBuffer(&storage);
+    mg.generateLegalMoves(pos, &moves, .all);
+    for (moves.items) |move| {
+        var chars: [5]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&chars);
+        try move.print(pos.chess960, &writer);
+        if (std.mem.eql(u8, notation, writer.buffered())) return move;
+    }
+    return error.IllegalTestMove;
+}
+
+fn hasLegal(pos: *p.Position) bool {
+    var storage: [p.Move.max_moves]p.Move = undefined;
+    var moves: mg.MoveList = .initBuffer(&storage);
+    mg.generateLegalMoves(pos, &moves, .all);
+    return moves.items.len != 0;
 }
 
 test "orthodox perft, castling and en passant" {
@@ -17,8 +36,9 @@ test "orthodox perft, castling and en passant" {
         .{ .fen = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", .depth = 4, .nodes = 43238 },
     };
     for (fixtures) |case| {
-        const b = try parse(case.fen, null);
-        try std.testing.expectEqual(case.nodes, mg.perft(&b, case.depth));
+        var state: p.Position.State = undefined;
+        var board = try parse(case.fen, &state);
+        try std.testing.expectEqual(case.nodes, p.perft.perft(&board, case.depth));
     }
 }
 
@@ -28,16 +48,26 @@ test "double push and en passant preserve hash and incremental accumulator" {
     for (&net.feature_weights, 0..) |*row, i| {
         for (row, 0..) |*w, j| w.* = @intCast(@as(i32, @intCast((i + 7 * j) % 43)) - 21);
     }
-    var b = try parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", &net);
-    for ([_][]const u8{ "e2e4", "a7a6", "e4e5", "d7d5" }) |m|
-        b = mg.playUci(&b, m, &net) orelse return error.IllegalTestMove;
-    const expected = try parse("rnbqkbnr/1pp1pppp/p7/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3", &net);
-    try std.testing.expectEqual(expected.hash, b.hash);
-    try std.testing.expectEqualSlices(i32, &expected.layer.values, &b.layer.values);
-    const capture = mg.playUci(&b, "e5d6", &net) orelse return error.IllegalTestMove;
-    const after = try parse("rnbqkbnr/1pp1pppp/p2P4/8/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3", &net);
-    try std.testing.expectEqual(after.hash, capture.hash);
-    try std.testing.expectEqualSlices(i32, &after.layer.values, &capture.layer.values);
+    var states: [6]p.Position.State = undefined;
+    var board: p.Position = undefined;
+    board.setStartPosition(&states[0]);
+    var layer = net.refresh(&board);
+    const line = [_][]const u8{ "e2e4", "a7a6", "e4e5", "d7d5", "e5d6" };
+    for (line, 1..) |notation, ply| {
+        const move = try legalMove(&board, notation);
+        const before = board;
+        board.doMove(move, &states[ply]);
+        net.update(&layer, &before, &board);
+        if (ply >= 4) {
+            var expected_state: p.Position.State = undefined;
+            const expected = try parse(if (ply == 4)
+                "rnbqkbnr/1pp1pppp/p7/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3"
+            else
+                "rnbqkbnr/1pp1pppp/p2P4/8/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3", &expected_state);
+            try std.testing.expectEqual(expected.zobristKey(), board.zobristKey());
+            try std.testing.expectEqualSlices(i32, &net.refresh(&expected).values, &layer.values);
+        }
+    }
 }
 
 test "king-relative incremental evaluation matches refresh across exceptional moves" {
@@ -67,6 +97,10 @@ test "king-relative incremental evaluation matches refresh across exceptional mo
 
 test "wide incremental evaluation matches refresh across exceptional moves" {
     const allocator = std.testing.allocator;
+    // Spread the 128 channels of the reference fixture across the full evaluator.
+    // Each group shares input features and contributes its output exactly once.
+    const reference_width = 128;
+    const group_width = @divExact(p.wide_nnue.width, reference_width);
     var wrapper = std.mem.zeroes(p.nnue.Network);
     wrapper.version = 3;
     const net = try allocator.create(p.wide_nnue.Network);
@@ -74,24 +108,33 @@ test "wide incremental evaluation matches refresh across exceptional moves" {
     defer wrapper.deinit(allocator);
     for (&net.feature_weights, 0..) |*bucket, k| {
         for (bucket, 0..) |*row, i| {
-            for (row, 0..) |*w, j| w.* = @intCast(@as(i32, @intCast((i * 7 + j * 11 + k * 13) % 59)) - 29);
+            for (row, 0..) |*w, j| {
+                const lane = j / group_width;
+                w.* = @intCast(@as(i32, @intCast((i * 7 + lane * 11 + k * 13) % 59)) - 29);
+            }
         }
     }
     @memset(&net.hidden_bias, 63);
     for (&net.output_weights, 0..) |*head, h| {
         for (head, 0..) |*row, s| {
-            for (row, 0..) |*w, i| w.* = @intCast(@as(i32, @intCast((i * 3 + s * 7 + h * 13) % 27)) - 12);
+            for (row, 0..) |*w, i| {
+                const lane = i / group_width;
+                w.* = if (i % group_width == group_width - 1)
+                    @intCast(@as(i32, @intCast((lane * 3 + s * 7 + h * 13) % 27)) - 12)
+                else
+                    0;
+            }
         }
     }
     @memset(&net.output_bias, 11);
-    @memset(&net.fast_sum, true);
+    try net.prepareOutput();
     try expectSpecialMoveRefresh(&wrapper);
     var valid: p.Position = undefined;
     var invalid: p.Position = undefined;
-    var valid_info: p.Position.Info = undefined;
-    var invalid_info: p.Position.Info = undefined;
-    valid.setStartPosition(&valid_info);
-    _ = try invalid.setFen(&invalid_info, "rnbqkbnr/pppppppp/8/8/8/Q7/PPPPPPPP/RNBQKBNR w KQkq - 0 1", null);
+    var valid_state: p.Position.State = undefined;
+    var invalid_state: p.Position.State = undefined;
+    valid.setStartPosition(&valid_state);
+    _ = try invalid.setFen(&invalid_state, "rnbqkbnr/pppppppp/8/8/8/Q7/PPPPPPPP/RNBQKBNR w KQkq - 0 1", false);
     try std.testing.expectError(error.InvalidPieceCount, wrapper.refreshChecked(&invalid));
     const original = wrapper.refresh(&valid);
     var state = original;
@@ -127,88 +170,143 @@ test "wide loader verifies dimensions and accumulator bounds and scores large he
 }
 
 fn expectSpecialMoveRefresh(wrapper: *const p.nnue.Network) !void {
-    const cases = [_]struct { before: []const u8, move: []const u8, after: []const u8 }{
-        .{ .before = "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", .move = "e5d6", .after = "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1" },
-        .{ .before = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", .move = "e1c1", .after = "r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1" },
-        .{ .before = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", .move = "e8g8", .after = "r4rk1/8/8/8/8/8/8/R3K2R w KQ - 1 2" },
-        .{ .before = "8/3k4/8/3Q4/8/4K3/8/8 b - - 0 1", .move = "d7e8", .after = "4k3/8/8/3Q4/8/4K3/8/8 w - - 1 2" },
-        .{ .before = "3r3k/4P3/8/8/8/8/8/1K6 w - - 0 1", .move = "e7d8n", .after = "3N3k/8/8/8/8/8/8/1K6 b - - 0 1" },
+    // History-malus 8825d804, synthetic weights above. Each quartet lists white/black before and after.
+    const cases = [_]struct {
+        before: []const u8,
+        move: []const u8,
+        after: []const u8,
+        chess960: bool = false,
+        king_scores: [4]i32,
+        wide_scores: [4]i32,
+    }{
+        .{
+            .before = "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            .move = "e5d6",
+            .after = "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1",
+            .king_scores = .{ 21, -7, 102, -88 },
+            .wide_scores = .{ 20, 19, 117, -86 },
+        },
+        .{
+            .before = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+            .move = "e1c1",
+            .after = "r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1",
+            .king_scores = .{ 12, 12, 14, 10 },
+            .wide_scores = .{ 40, 40, 43, 38 },
+        },
+        .{
+            .before = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
+            .move = "e8g8",
+            .after = "r4rk1/8/8/8/8/8/8/R3K2R w KQ - 1 2",
+            .king_scores = .{ 12, 12, 24, 0 },
+            .wide_scores = .{ 40, 40, 42, 44 },
+        },
+        .{
+            .before = "8/3k4/8/3Q4/8/4K3/8/8 b - - 0 1",
+            .move = "d7e8",
+            .after = "4k3/8/8/3Q4/8/4K3/8/8 w - - 1 2",
+            .king_scores = .{ 918, -904, 916, -902 },
+            .wide_scores = .{ 919, -881, 916, -885 },
+        },
+        .{
+            .before = "3r3k/4P3/8/8/8/8/8/1K6 w - - 0 1",
+            .move = "e7d8n",
+            .after = "3N3k/8/8/8/8/8/8/1K6 b - - 0 1",
+            .king_scores = .{ -377, 391, 336, -322 },
+            .wide_scores = .{ -386, 421, 344, -304 },
+        },
+        .{
+            .before = "4k3/8/8/8/8/8/8/5KR1 w G - 0 1",
+            .move = "f1g1",
+            .after = "4k3/8/8/8/8/8/8/5RK1 b - - 1 1",
+            .chess960 = true,
+            .king_scores = .{ 508, -494, 519, -505 },
+            .wide_scores = .{ 515, -477, 511, -483 },
+        },
+        .{
+            .before = "2rk4/8/8/8/8/8/8/7K b c - 0 1",
+            .move = "d8c8",
+            .after = "2kr4/8/8/8/8/8/8/7K w - - 1 2",
+            .chess960 = true,
+            .king_scores = .{ -495, 509, -491, 505 },
+            .wide_scores = .{ -484, 515, -481, 522 },
+        },
     };
     for (cases) |case| {
-        var before_pos: p.Position = undefined;
-        var after_pos: p.Position = undefined;
-        var before_info: p.Position.Info = undefined;
-        var after_info: p.Position.Info = undefined;
-        _ = try before_pos.setFen(&before_info, case.before, null);
-        _ = try after_pos.setFen(&after_info, case.after, null);
-        const before = try mg.Board.fromPosition(&before_pos, wrapper);
-        const child = mg.playUci(&before, case.move, wrapper) orelse return error.IllegalTestMove;
-        const expected = try mg.Board.fromPosition(&after_pos, wrapper);
-        var public = wrapper.refresh(&before_pos);
-        try expectBothPerspectives(wrapper, &public, &before);
-        wrapper.update(&public, &before_pos, &after_pos);
-        try expectBothPerspectives(wrapper, &public, &expected);
-        wrapper.update(&public, &after_pos, &before_pos);
-        try expectBothPerspectives(wrapper, &public, &before);
-        try std.testing.expectEqual(expected.hash, child.hash);
-        try std.testing.expectEqual(expected.material_cp, child.material_cp);
-        try std.testing.expectEqual(expected.pawn_hash, child.pawn_hash);
-        try std.testing.expectEqual(expected.nonpawn_hash, child.nonpawn_hash);
-        try std.testing.expectEqual(expected.phase_count, child.phase_count);
-        try std.testing.expectEqual(expected.pawn_scores, child.pawn_scores);
-        if (wrapper.wide_net != null) {
-            try std.testing.expectEqualDeep(expected.acc.wide, child.acc.wide);
-        } else {
-            try std.testing.expectEqualDeep(expected.acc.king, child.acc.king);
+        var position: p.Position = undefined;
+        var expected: p.Position = undefined;
+        var root_state: p.Position.State = undefined;
+        var child_state: p.Position.State = undefined;
+        var expected_state: p.Position.State = undefined;
+        _ = try position.setFen(&root_state, case.before, case.chess960);
+        _ = try expected.setFen(&expected_state, case.after, case.chess960);
+        const scores = if (wrapper.wide_net != null) case.wide_scores else case.king_scores;
+        var public = try wrapper.refreshChecked(&position);
+        try expectBothPerspectives(wrapper, &public, scores[0..2]);
+        const move = try legalMove(&position, case.move);
+        const before = position;
+        position.doMove(move, &child_state);
+        try std.testing.expectEqual(expected.zobristKey(), position.zobristKey());
+        try wrapper.updateChecked(&public, &before, &position);
+        try expectBothPerspectives(wrapper, &public, scores[2..4]);
+        try std.testing.expectEqualDeep(wrapper.refresh(&expected), public);
+        if (wrapper.wide_net) |net| {
+            const parent = p.board_eval.refresh(&before, net);
+            const child = p.board_eval.advance(&position, move, &parent, net);
+            try std.testing.expectEqualDeep(p.board_eval.refresh(&expected, net), child);
+            try std.testing.expectEqual(scores[2 + @as(usize, @backingInt(position.sideToMove()))], p.board_eval.score(&position, &child, net));
         }
-        try std.testing.expectEqual(expected.neuralScore(wrapper), child.neuralScore(wrapper));
+        position.undoMove(move);
+        try wrapper.updateChecked(&public, &expected, &position);
+        try expectBothPerspectives(wrapper, &public, scores[0..2]);
     }
 }
 
-fn expectBothPerspectives(net: *const p.nnue.Network, layer: *const p.nnue.Accumulator(16), board: *const mg.Board) !void {
-    const opposite = board.nullChild();
-    try std.testing.expectEqual(@as(i64, board.neuralScore(net)), net.score(layer, @fromBackingInt(board.side)));
-    try std.testing.expectEqual(@as(i64, opposite.neuralScore(net)), net.score(layer, @fromBackingInt(opposite.side)));
+fn expectBothPerspectives(net: *const p.nnue.Network, layer: *const p.nnue.Accumulator(16), expected: *const [2]i32) !void {
+    inline for (std.enums.values(p.Color)) |side| {
+        try std.testing.expectEqual(@as(i64, expected[@backingInt(side)]), net.score(layer, side));
+    }
 }
 
 test "restricted root does not cache its score for an unrestricted search" {
     var table: [2048]p.search.Entry = @splat(.{});
     var engine = p.search.Engine{ .io = std.testing.io, .table = &table };
-    const board = try parse("7k/8/5KQ1/8/8/8/8/8 w - - 0 1", null);
-    var generated: mg.List = .{};
-    board.generate(false, &generated);
-    var allowed: mg.List = .{};
-    allowed.moves[0] = generated.findUci("g6e8").?;
-    allowed.len = 1;
-    const restricted = engine.run(board, null, &.{}, .{ .depth = 1, .root_moves = &allowed });
-    try std.testing.expectEqual(mg.bits(allowed.moves[0]), mg.bits(restricted.best.?));
-    const entry = table[@as(usize, @truncate(board.hash)) & (table.len - 1)];
-    try std.testing.expect(entry.bound == .empty or entry.key != board.hash);
-    const full = engine.run(board, null, &.{}, .{ .depth = 1 });
+    var state: p.Position.State = undefined;
+    var board = try parse("7k/8/5KQ1/8/8/8/8/8 w - - 0 1", &state);
+    const allowed = [_]p.Move{try legalMove(&board, "g6e8")};
+    const restricted = engine.run(&board, null, &.{}, .{ .depth = 1, .root_moves = &allowed });
+    try std.testing.expectEqual(allowed[0], restricted.best.?);
+    const key = board.zobristKey();
+    const entry = table[@as(usize, @truncate(key)) & (table.len - 1)];
+    try std.testing.expect(entry.bound == .empty or entry.key != key);
+    const full = engine.run(&board, null, &.{}, .{ .depth = 1 });
     try std.testing.expectEqual(p.search.mate - 1, full.score);
 }
 
 test "mate, stalemate and a mating hundredth halfmove survive transposition lookups" {
     var table: [2048]p.search.Entry = @splat(.{});
     var engine = p.search.Engine{ .io = std.testing.io, .table = &table };
-    const pinned = try parse("8/8/8/8/3b4/8/1Pk5/K1n5 w - - 0 1", null);
-    try std.testing.expect(!pinned.inCheck() and !pinned.hasLegal());
-    const file_pawn = try parse("7k/8/8/8/r7/8/P7/K7 w - - 0 1", null);
-    try std.testing.expect(!file_pawn.inCheck() and file_pawn.hasLegal());
-    const stale = try parse("7k/5Q2/6K1/8/8/8/8/8 b - - 100 1", null);
-    try std.testing.expect(!stale.hasLegal());
-    const draw = engine.run(stale, null, &.{}, .{ .depth = 3 });
+    var state: p.Position.State = undefined;
+    var board = try parse("8/8/8/8/3b4/8/1Pk5/K1n5 w - - 0 1", &state);
+    try std.testing.expect(board.checkers() == 0 and !hasLegal(&board));
+    board = try parse("7k/8/8/8/r7/8/P7/K7 w - - 0 1", &state);
+    try std.testing.expect(board.checkers() == 0 and hasLegal(&board));
+    board = try parse("7k/5Q2/6K1/8/8/8/8/8 b - - 100 1", &state);
+    try std.testing.expect(!hasLegal(&board));
+    const draw = engine.run(&board, null, &.{}, .{ .depth = 3 });
     try std.testing.expect(draw.best == null);
     try std.testing.expectEqual(@as(i32, 0), draw.score);
-    const mated = try parse("7k/6Q1/6K1/8/8/8/8/8 b - - 100 1", null);
-    try std.testing.expect(!mated.hasLegal());
-    const loss = engine.run(mated, null, &.{}, .{ .depth = 3 });
+    board = try parse("7k/6Q1/6K1/8/8/8/8/8 b - - 100 1", &state);
+    try std.testing.expect(!hasLegal(&board));
+    const loss = engine.run(&board, null, &.{}, .{ .depth = 3 });
     try std.testing.expectEqual(-p.search.mate, loss.score);
-    const attack = try parse("7k/8/5KQ1/8/8/8/8/8 w - - 99 1", null);
+    board = try parse("7k/8/5KQ1/8/8/8/8/8 w - - 99 1", &state);
     for (0..2) |_| {
-        const win = engine.run(attack, null, &.{}, .{ .depth = 3 });
-        const child = attack.child(win.best orelse return error.NoBestMove, null) orelse return error.IllegalBestMove;
-        try std.testing.expect(child.inCheck() and !child.hasLegal());
+        const win = engine.run(&board, null, &.{}, .{ .depth = 3 });
+        const move = win.best orelse return error.NoBestMove;
+        var child: p.Position.State = undefined;
+        board.doMove(move, &child);
+        try std.testing.expect(board.checkers() != 0 and !hasLegal(&board));
+        board.undoMove(move);
         try std.testing.expectEqual(p.search.mate - 1, win.score);
     }
 }
