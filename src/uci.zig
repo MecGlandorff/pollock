@@ -193,7 +193,7 @@ const Session = struct {
         var tokens = std.mem.tokenizeAny(u8, line, " \t");
         const verb = tokens.next() orelse return true;
         if (std.mem.eql(u8, verb, "uci")) {
-            self.output.send("id name Pollock mec_3400\nid author Pollock\noption name Hash type spin default 16 min 1 max 256\noption name EvalFile type string default <empty>\noption name Move Overhead type spin default 35 min 0 max 1000\nuciok\n", .{});
+            self.output.send("id name Pollock 0.1.0\nid author Pieter te Brake, Mec Glandorff\noption name Hash type spin default 16 min 1 max 256\noption name EvalFile type string default <empty>\noption name Move Overhead type spin default 35 min 0 max 1000\nuciok\n", .{});
         } else if (std.mem.eql(u8, verb, "isready")) {
             self.output.send("readyok\n", .{});
         } else if (std.mem.eql(u8, verb, "ucinewgame")) {
