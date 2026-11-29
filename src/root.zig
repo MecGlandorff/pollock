@@ -12,6 +12,7 @@ pub const zobrist = @import("zobrist.zig");
 pub const uci_position = @import("uci_position.zig");
 pub const uci = @import("uci.zig");
 pub const board_eval = @import("board_eval.zig");
+pub const bench = @import("bench.zig");
 
 // Board geometry.
 const board = @import("board.zig");

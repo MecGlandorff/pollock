@@ -102,3 +102,11 @@ test "two occurrences before the root are required for a game-history draw" {
         }
     }
 }
+
+test "bench positions parse and repeat the same node count" {
+    var table: [2048]p.search.Entry = @splat(.{});
+    const first = try p.bench.run(std.testing.io, &table, null, 4);
+    const second = try p.bench.run(std.testing.io, &table, null, 4);
+    try std.testing.expect(first.nodes > 0);
+    try std.testing.expectEqual(first.nodes, second.nodes);
+}

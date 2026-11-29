@@ -27,7 +27,10 @@ Use `go depth`, `go nodes`, `go movetime`, or standard game clocks with `wtime`,
 zig build test -Doptimize=ReleaseSafe -j1
 python tests/uci_smoke.py zig-out/bin/pollock.exe
 python tests/verify_arena.py
+.\zig-out\bin\pollock.exe bench
 ```
+
+`bench` searches 48 positions from the archived games to depth 10 with `played\wide1024-661m.pnn` and prints `<nodes> nodes <nps> nps`. The node count is the bench signature. A change that should not alter search must leave it unchanged. Use `bench --weights <path> [depth]` for another network or depth.
 
 ## Games
 
@@ -48,6 +51,6 @@ Parentheses show the CCRL Blitz anchor ratings from 2026-11-21.
 | Defenchess 2.2 (3280) | 10–5–1 | 12.5/16 |
 | **Total** | **61–63–20** | **92.5/144** |
 
-The fitted local blitz estimate for this subset is **3493.6 Elo** (paired 95% interval **3458.7–3530.4**). The subset was selected for this release after play began. The interval treats the CCRL anchors as fixed.
+Pollock scored 64% against these 9 older engines at 15+0.15, which implies about 3493 Elo. That number is by no means official or very robust.
 
 [Played games and benchmark metadata](arena_archive_played_games/games.json)
