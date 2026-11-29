@@ -41,6 +41,9 @@ jobs:
             throw "Expected 4865609 nodes at depth 5, got '$nodes'"
           }
 
+      - name: Run bench
+        run: .\zig-out\bin\pollock.exe bench
+
       - name: Run UCI smoke test
         run: python tests/uci_smoke.py zig-out/bin/pollock.exe
 

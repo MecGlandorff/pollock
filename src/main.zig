@@ -39,6 +39,18 @@ pub fn main(init: std.process.Init) !void {
             position.setStartPosition(&state);
 
         try stdout.print("{d}\n", .{pollock.perft.perft(&position, depth)});
+    } else if (std.mem.eql(u8, args[1], "bench")) {
+        const explicit = args.len > 2 and std.mem.eql(u8, args[2], "--weights");
+        const first: usize = if (explicit) 4 else 2;
+        if (args.len < first or args.len > first + 1) return error.ExpectedOptionalWeightsAndDepth;
+        const depth = if (args.len > first) try std.fmt.parseUnsigned(u8, args[first], 10) else pollock.bench.default_depth;
+        const allocator = std.heap.page_allocator;
+        const net = try pollock.uci.loadWeights(init.io, allocator, if (explicit) args[3] else "played/wide1024-661m.pnn");
+        defer allocator.destroy(net);
+        const table = try pollock.uci.createTable(allocator, 16);
+        defer allocator.free(table);
+        const total = try pollock.bench.run(init.io, table, net, depth);
+        try stdout.print("{d} nodes {d} nps\n", .{ total.nodes, total.nodes * 1000 / @as(u64, @intCast(@max(1, total.elapsed))) });
     } else if (std.mem.eql(u8, args[1], "eval")) {
         const explicit = args.len > 2 and std.mem.eql(u8, args[2], "--weights");
         const first_fen: usize = if (explicit) 4 else 2;
