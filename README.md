@@ -51,6 +51,6 @@ Parentheses show the CCRL Blitz anchor ratings from 2026-11-21.
 | Defenchess 2.2 (3280) | 10–5–1 | 12.5/16 |
 | **Total** | **61–63–20** | **92.5/144** |
 
-The fitted local blitz estimate for this subset is **3493.6 Elo** (paired 95% interval **3458.7–3530.4**). The subset was selected for this release after play began. The interval treats the CCRL anchors as fixed.
+Pollock scored 64% against these 9 older engines at 15+0.15, which implies about 3493 Elo. That number is by no means official or very robust.
 
 [Played games and benchmark metadata](arena_archive_played_games/games.json)
