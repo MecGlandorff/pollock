@@ -1,4 +1,4 @@
-//! Iterative deepening, principal-variation search, and capture search for standard chess.
+// search.zig
 const std = @import("std");
 const p = @import("pollock");
 const ev = @import("board_eval.zig");
@@ -7,23 +7,34 @@ const Position = p.Position;
 const Network = p.wide_nnue.Network;
 const bitboard = p.bitboard;
 
-const max_ply = 96;
-const history_len = 128;
-pub const mate: i32 = 30000;
-const infinity: i32 = 31000;
+const pollock = @import("pollock");
+const movegen = pollock.movegen;
+const Move = pollock.Move;
+const Position = pollock.Position;
+const evaluation = @import("evaluation.zig");
+const Value = evaluation.Value;
+const engine_mod = @import("engine.zig");
 
-const reductions = blk: {
-    @setEvalBranchQuota(1000000);
-    var result = std.mem.zeroes([64][64]u8);
-    for (2..64) |depth| {
-        for (2..64) |move| {
-            const d: f64 = @floatFromInt(depth);
-            const m: f64 = @floatFromInt(move);
-            result[depth][move] = @intFromFloat(0.55 + @log(d) * @log(m) / 2.25);
-        }
-    }
-    break :blk result;
-};
+pub const max_depth = 128;
+pub const mate_value: Value = 30000;
+
+/// Mate scores are `mate_value - ply`, so anything above this is a forced mate.
+fn isMate(value: Value) bool {
+    return @abs(value) > mate_value - max_depth;
+}
+
+pub const Searcher = struct {
+    position: *Position,
+    /// States for the plies of this search. They chain onto the states of the game so far.
+    states: [max_depth + 2]Position.State,
+    arguments: *const engine_mod.SearchArguments,
+    output: *engine_mod.Output,
+    stop_flag: *std.atomic.Value(bool),
+    chess960: bool,
+
+    timer: std.time.Timer,
+    /// Search time limit in microseconds, or null for none.
+    time_limit: ?u64,
 
 const Bound = enum(u8) { empty, exact, lower, upper };
 pub const Entry = struct {
@@ -48,13 +59,15 @@ pub const Result = struct {
     best: ?Move = null,
     score: i32 = 0,
     nodes: u64 = 0,
-    depth: u8 = 0,
-    elapsed: i64 = 0,
-};
+    stopped: bool = false,
+    completed_depth: usize = 0,
 
-pub fn now(io: std.Io) i64 {
-    return std.Io.Clock.awake.now(io).toMilliseconds();
-}
+    pv: [max_depth + 1][max_depth + 1]Move = undefined,
+    pv_length: [max_depth + 1]usize = @splat(0),
+    /// Principal variation of the last completed iteration.
+    best_pv: [max_depth + 1]Move = undefined,
+    best_pv_length: usize = 0,
+    best_value: Value = 0,
 
 const values = [_]i32{ 100, 325, 330, 500, 950, 20000 };
 
@@ -605,4 +618,91 @@ const Context = struct {
         }
         return best;
     }
+
+    fn printInfo(s: *Searcher, depth: usize) void {
+        const out = s.output;
+        out.mutex.lock();
+        defer out.mutex.unlock();
+
+        const elapsed_us = s.timer.read() / std.time.ns_per_us;
+        const nps = if (elapsed_us == 0) 0 else s.nodes * 1_000_000 / elapsed_us;
+        const w = out.writer;
+
+        w.print("info depth {d} ", .{depth}) catch return;
+        if (isMate(s.best_value)) {
+            const plies: Value = mate_value - @as(Value, @intCast(@abs(s.best_value)));
+            const moves = @divTrunc(plies + 1, 2);
+            w.print("score mate {d} ", .{if (s.best_value > 0) moves else -moves}) catch return;
+        } else {
+            w.print("score cp {d} ", .{s.best_value}) catch return;
+        }
+        w.print("nodes {d} nps {d} time {d} pv", .{ s.nodes, nps, elapsed_us / 1000 }) catch return;
+        for (s.best_pv[0..s.best_pv_length]) |move| {
+            w.writeByte(' ') catch return;
+            move.print(s.chess960, w) catch return;
+        }
+        w.writeByte('\n') catch return;
+        w.flush() catch return;
+    }
+
+    /// Iterative deepening. Returns the best move, or null if there is no legal move.
+    fn iterativeDeepening(s: *Searcher) ?Move {
+        const limit = @min(s.arguments.max_depth, max_depth);
+
+        for (1..limit + 1) |depth| {
+            const value = s.negamax(depth, 0, -mate_value, mate_value);
+
+            // An aborted iteration is discarded.
+            if (s.stopped) break;
+
+            s.completed_depth = depth;
+            s.best_value = value;
+            s.best_pv_length = s.pv_length[0];
+            @memcpy(s.best_pv[0..s.best_pv_length], s.pv[0][0..s.best_pv_length]);
+            s.printInfo(depth);
+
+            if (isMate(value) or s.best_pv_length == 0) break;
+        }
+
+        return if (s.best_pv_length == 0) null else s.best_pv[0];
+    }
 };
+
+/// Entry point of the search thread. Searches the engine's position and prints `bestmove`.
+pub fn searchThread(engine: *engine_mod.Engine) void {
+    const position = &engine.position;
+
+    var searcher: Searcher = .{
+        .position = position,
+        .states = undefined,
+        .arguments = &engine.search_arguments,
+        .output = &engine.output,
+        .stop_flag = &engine.stop_requested,
+        .chess960 = engine.options.chess960,
+        .timer = std.time.Timer.start() catch return,
+        .time_limit = if (engine.search_arguments.infinite or engine.search_arguments.ponder)
+            null
+        else
+            engine.time_manager.searchTime(position.sideToMove()),
+    };
+
+    const best = searcher.iterativeDeepening();
+
+    // UCI forbids `bestmove` before `stop` in infinite and ponder mode.
+    while ((engine.search_arguments.infinite or engine.search_arguments.ponder) and
+        !engine.stop_requested.load(.monotonic))
+        std.Thread.sleep(std.time.ns_per_ms);
+
+    const out = &engine.output;
+    out.mutex.lock();
+    defer out.mutex.unlock();
+
+    if (best) |move| {
+        out.writer.writeAll("bestmove ") catch return;
+        move.print(engine.options.chess960, out.writer) catch return;
+        out.writer.writeByte('\n') catch return;
+    } else {
+        out.writer.writeAll("bestmove 0000\n") catch return;
+    }
+    out.writer.flush() catch return;
+}
