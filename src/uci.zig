@@ -215,7 +215,7 @@ const Session = struct {
     }
 };
 
-fn createTable(allocator: std.mem.Allocator, mb: usize) ![]search.Entry {
+pub fn createTable(allocator: std.mem.Allocator, mb: usize) ![]search.Entry {
     const max_count = mb * 1024 * 1024 / @sizeOf(search.Entry);
     var size: usize = 1;
     while (size <= max_count / 2) size *= 2;

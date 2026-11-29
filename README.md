@@ -27,7 +27,10 @@ Use `go depth`, `go nodes`, `go movetime`, or standard game clocks with `wtime`,
 zig build test -Doptimize=ReleaseSafe -j1
 python tests/uci_smoke.py zig-out/bin/pollock.exe
 python tests/verify_arena.py
+.\zig-out\bin\pollock.exe bench
 ```
+
+`bench` searches 48 positions from the archived games to depth 10 with `played\wide1024-661m.pnn` and prints `<nodes> nodes <nps> nps`. The node count is the bench signature. A change that should not alter search must leave it unchanged. Use `bench --weights <path> [depth]` for another network or depth.
 
 ## Games
 
