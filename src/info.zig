@@ -1,11 +1,6 @@
 const version = @import("build_options").version;
 const authors = "Pieter te Brake & Mec Glandorff";
+const name = "Pollock " ++ version;
 
-pub fn engine(comptime uci: bool) []const u8 {
-    const name = "Pollock " ++ version;
-
-    return if (uci)
-        name ++ "\nid author " ++ authors
-    else
-        name ++ "by " ++ authors ++ ".\n";
-}
+pub const engine_uci = "id name " ++ name ++ "\nid author " ++ authors ++ "\n";
+pub const engine_banner = name ++ " by " ++ authors ++ ".\n";
