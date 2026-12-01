@@ -32,6 +32,8 @@ python tests/verify_arena.py
 
 `bench` searches 48 positions from the archived games to depth 10 with `played\wide1024-661m.pnn` and prints `<nodes> nodes <nps> nps`. The node count is the bench signature. A change that should not alter search must leave it unchanged. Use `bench --weights <path> [depth]` for another network or depth.
 
+To compare two builds or two networks on the clock, run a [paired Fastchess match](tools/match/README.md).
+
 ## Games
 
 This release archives 144 Fastchess games against nine opponents from the original gauntlet. Each matchup uses eight openings with both colors, 15 seconds plus 0.15 seconds per move, one thread, and 64 MiB hash where supported.

@@ -1,0 +1,12 @@
+diff --git a/app/src/engine/process/process_win.hpp b/app/src/engine/process/process_win.hpp
+--- a/app/src/engine/process/process_win.hpp
++++ b/app/src/engine/process/process_win.hpp
+@@ -58,7 +58,7 @@
+             return Result::Error("failed to create stdout pipe");
+         }
+
+-        if (!CreatePipeEx(&hChildStdinRead, &hChildStdinWrite, &saAttr)) {
++        if (!CreatePipe(&hChildStdinRead, &hChildStdinWrite, &saAttr, 4096)) {
+             CloseHandle(hChildStdoutRead);
+             CloseHandle(hChildStdoutWrite);
+             return Result::Error("failed to create stdin pipe");
