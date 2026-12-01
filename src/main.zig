@@ -3,6 +3,7 @@ const Io = std.Io;
 
 const pollock = @import("pollock");
 const info = pollock.info;
+const Output = pollock.Output;
 const Uci = pollock.Uci;
 
 pub fn main(init: std.process.Init) !void {
@@ -10,16 +11,19 @@ pub fn main(init: std.process.Init) !void {
 
     var stdout_buffer: [4096]u8 = undefined;
     var stdout_file_writer: Io.File.Writer = .init(.stdout(), init.io, &stdout_buffer);
-    const stdout = &stdout_file_writer.interface;
 
     var stdin_buffer: [65536]u8 = undefined;
     var stdin_file_reader: Io.File.Reader = .init(.stdin(), init.io, &stdin_buffer);
-    const stdin = &stdin_file_reader.interface;
 
-    try stdout.writeAll(banner ++ "\n\n" ++ info.engine_banner);
-    try stdout.flush();
+    // The one Output instance. It must outlive, and not move under, everything that points to it.
+    var output: Output = .init(&stdout_file_writer.interface, init.io);
 
-    var uci: Uci = .create(args, stdin, stdout);
+    output.print(banner ++ "\n\n" ++ info.engine_banner, .{});
+
+    var uci: Uci = undefined;
+    try uci.init(init.gpa, init.io, args, &stdin_file_reader.interface, &output);
+    defer uci.deinit();
+
     try uci.loop();
 }
 

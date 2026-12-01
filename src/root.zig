@@ -37,3 +37,8 @@ pub const XorShift64Star = @import("random.zig").XorShift64Star;
 pub const ZobristKey = zobrist.ZobristKey;
 
 pub const Engine = @import("Engine.zig");
+pub const Output = @import("Output.zig");
+pub const Limits = @import("Limits.zig");
+pub const ThreadPool = @import("ThreadPool.zig");
+
+pub const search = @import("search.zig");

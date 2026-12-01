@@ -1,40 +1,46 @@
 const std = @import("std");
 
 const pollock = @import("pollock");
-const Engine = pollock.Engine;
 const info = pollock.info;
-const movegen = pollock.movegen;
+const search = pollock.search;
+
+const Engine = pollock.Engine;
+const Limits = pollock.Limits;
 const Move = pollock.Move;
-const Position = pollock.Position;
+const Output = pollock.Output;
+const Square = pollock.Square;
 
 const Uci = @This();
 
 const Tokens = std.mem.TokenIterator(u8, .any);
 
 engine: Engine,
-
 cli_args: []const [:0]const u8,
-reader: *std.Io.Reader,
-writer: *std.Io.Writer,
 
-pub fn create(
+reader: *std.Io.Reader,
+output: *Output,
+
+pub fn init(
+    uci: *Uci,
+    allocator: std.mem.Allocator,
+    io: std.Io,
     cli_args: []const [:0]const u8,
     reader: *std.Io.Reader,
-    writer: *std.Io.Writer,
-) Uci {
-    return .{
-        .engine = .create(),
-        .cli_args = cli_args,
-        .reader = reader,
-        .writer = writer,
-    };
+    output: *Output,
+) !void {
+    uci.* = .{ .engine = undefined, .cli_args = cli_args, .reader = reader, .output = output };
+    try uci.engine.init(allocator, io);
 }
 
+pub fn deinit(uci: *Uci) void {
+    uci.engine.deinit(); // stops the search and joins the pool
+}
+
+/// `uci` must not move while `loop` runs: the engine's search thread holds a pointer to it.
 pub fn loop(uci: *Uci) !void {
     const reader = uci.reader;
-    const writer = uci.writer;
 
-    var command: []u8 = undefined;
+    var command: []const u8 = undefined;
 
     var cli_buffer: [65536]u8 = undefined;
     var cli_writer: std.Io.Writer = .fixed(&cli_buffer);
@@ -77,38 +83,29 @@ pub fn loop(uci: *Uci) !void {
         const token = tokens.next() orelse continue;
 
         const command_type = std.meta.stringToEnum(CommandType, token) orelse continue;
-
         switch (command_type) {
             .uci => {
+                const writer = uci.output.lock();
+                defer uci.output.unlock();
+
                 try writer.writeAll(info.engine_uci ++ "\n");
-                try uci.writeOptions();
+                try uci.engine.options.write(writer);
                 try writer.writeAll("uciok\n");
             },
-            .isready => {
-                try writer.writeAll("readyok\n");
-            },
-            .setoption => {
-                try uci.setOption(&tokens);
-            },
+            .isready => uci.output.print("readyok\n", .{}),
+            .setoption => uci.setOption(&tokens),
             .ucinewgame => {
                 // TODO: uci.engine.newGame();
             },
             .position => {
                 // TODO: uci.position(tokens);
             },
-            .go => {
-                // TODO: uci.go(tokens);
-            },
-            .stop => {
-                // TODO: uci.engine.stop();
-            },
+            .go => uci.go(&tokens),
+            .stop => uci.engine.stop(),
             .ponderhit => {
                 // TODO
             },
-            .quit => {
-                // TODO: stop before quitting.
-                break;
-            },
+            .quit => break,
             .bench => {
                 // TODO
             },
@@ -119,11 +116,13 @@ pub fn loop(uci: *Uci) !void {
                 // TODO: uci.evaluate();
             },
             .fen => {
-                // TODO: uci.printFen();
+                const writer = uci.output.lock();
+                defer uci.output.unlock();
+
+                try uci.engine.root_position.writeFen(writer);
+                try writer.writeByte('\n');
             },
-            .print => {
-                // TODO: uci.printPosition();
-            },
+            .print => uci.output.print("{f}\n", .{&uci.engine.root_position}),
             .compiler => {
                 // TODO: try writer.writeAll(info.compiler());
             },
@@ -135,26 +134,18 @@ pub fn loop(uci: *Uci) !void {
             },
         }
 
-        try writer.flush();
-
-        if (uci.cli_args.len > 1)
+        // In CLI mode (`pollock go ...`), run one command and let its search finish.
+        if (uci.cli_args.len > 1) {
+            uci.engine.wait();
             break;
+        }
     }
 }
 
-fn infoString(uci: *const Uci, comptime format: []const u8, arguments: anytype) !void {
-    try uci.writer.print("info_string " ++ format ++ "\n", arguments);
-}
-
-fn writeOptions(uci: *const Uci) !void {
-    try uci.engine.options.write(uci.writer);
-}
-
-fn setOption(uci: *Uci, tokens: *Tokens) !void {
+fn setOption(uci: *Uci, tokens: *Tokens) void {
     if (!std.mem.eql(u8, tokens.next() orelse return, "name"))
         return;
 
-    // The name may span several tokens (e.g. "Clear Hash"); join them with single spaces.
     var name_buffer: [128]u8 = undefined;
     var name_writer: std.Io.Writer = .fixed(&name_buffer);
     var value: ?[]const u8 = null;
@@ -166,13 +157,122 @@ fn setOption(uci: *Uci, tokens: *Tokens) !void {
         }
 
         if (name_writer.buffered().len != 0)
-            name_writer.writeByte(' ') catch return uci.infoString("option name too long", .{});
+            name_writer.writeByte(' ') catch
+                return uci.infoString("option name too long", .{});
 
-        name_writer.writeAll(token) catch return uci.infoString("option name too long", .{});
+        name_writer.writeAll(token) catch
+            return uci.infoString("option name too long", .{});
     }
 
     const name = name_writer.buffered();
 
-    uci.engine.options.set(name, value) catch |err|
-        try uci.infoString("setoption '{s}' failed: {s}", .{ name, @errorName(err) });
+    uci.engine.setOption(name, value) catch |err|
+        uci.infoString("setoption '{s}' failed: {s}", .{ name, @errorName(err) });
+}
+
+fn go(uci: *Uci, tokens: *Tokens) void {
+    _ = tokens; // TODO: parse wtime, btime, depth, movetime, infinite, ...
+    const limits: Limits = .{};
+
+    uci.engine.go(limits, uci.listener()) catch |err|
+        uci.infoString("go failed: {s}", .{@errorName(err)});
+}
+
+fn infoString(
+    uci: *Uci,
+    comptime fmt: []const u8,
+    args: anytype,
+) void {
+    uci.output.print("info string " ++ fmt ++ "\n", args);
+}
+
+fn listener(uci: *Uci) search.Listener {
+    return .{ .context = uci, .onInfo = onInfo, .onBestMove = onBestMove };
+}
+
+fn onInfo(context: *anyopaque, search_info: *const search.Info) void {
+    const uci: *Uci = @ptrCast(@alignCast(context));
+
+    const writer = uci.output.lock();
+    defer uci.output.unlock();
+
+    uci.printInfo(writer, search_info) catch {};
+}
+
+fn printInfo(
+    uci: *const Uci,
+    writer: *std.Io.Writer,
+    search_info: *const search.Info,
+) !void {
+    try writer.print("info depth {d} seldepth {d} score ", .{ search_info.depth, search_info.seldepth });
+    switch (search_info.score) {
+        .cp => |cp| try writer.print("cp {d}", .{cp}),
+        .mate => |moves| try writer.print("mate {d}", .{moves}),
+    }
+
+    const nps = search_info.nodes * 1000 / @max(search_info.time_ms, 1);
+    try writer.print(
+        " nodes {d} nps {d} hashfull {d} time {d} pv",
+        .{ search_info.nodes, nps, search_info.hashfull, search_info.time_ms },
+    );
+
+    for (search_info.pv) |move|
+        try uci.writeMove(writer, move);
+
+    try writer.writeByte('\n');
+}
+
+fn onBestMove(
+    context: *anyopaque,
+    best: ?Move,
+    ponder: ?Move,
+) void {
+    const uci: *Uci = @ptrCast(@alignCast(context));
+
+    const writer = uci.output.lock();
+    defer uci.output.unlock();
+
+    uci.printBestMove(writer, best, ponder) catch {};
+}
+
+fn printBestMove(
+    uci: *const Uci,
+    writer: *std.Io.Writer,
+    best: ?Move,
+    ponder: ?Move,
+) !void {
+    try writer.writeAll("bestmove ");
+
+    if (best) |move|
+        try uci.writeMove(writer, move)
+    else
+        try writer.writeAll("0000");
+
+    if (ponder) |move| {
+        try writer.writeAll(" ponder ");
+        try uci.writeMove(writer, move);
+    }
+
+    try writer.writeByte('\n');
+}
+
+/// Writes "<move>" in UCI notation. Castling notation depends on UCI_Chess960, so this is
+/// protocol logic and lives here, not in the engine.
+fn writeMove(
+    uci: *const Uci,
+    writer: *std.Io.Writer,
+    move: Move,
+) !void {
+    std.debug.assert(!move.isNull());
+
+    const source = move.source;
+    const destination: Square = if (move.kind == .castle and !uci.engine.options.chess960.value)
+        .fromCoords(if (source.less(move.destination)) .g else .c, source.rank())
+    else
+        move.destination;
+
+    try writer.print("{s}{s}", .{ @tagName(source), @tagName(destination) });
+
+    if (move.kind == .promotion)
+        try writer.writeByte(move.promotionChar());
 }
