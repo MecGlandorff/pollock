@@ -2,6 +2,12 @@
 const std = @import("std");
 const king_nnue = @import("king_nnue.zig");
 pub const magic = "PLKNNUE3";
+/// Same layout as PLKNNUE3, but the net carries its own material: the engine adds no fixed material term.
+pub const magic_no_material = "PLKNNUE4";
+
+pub fn isWide(bytes: []const u8) bool {
+    return std.mem.startsWith(u8, bytes, magic) or std.mem.startsWith(u8, bytes, magic_no_material);
+}
 pub const width = 1024;
 const buckets = 8;
 const inputs = 768;
@@ -24,6 +30,7 @@ pub const Network = struct {
     square_correction: [heads]i32,
     chunk_safe: [heads]bool,
     chunk_correction: [heads]i64,
+    use_material: bool,
 
     fn readArray(comptime T: type, dest: anytype, rest: *[]const u8) void {
         const flat = std.mem.bytesAsSlice(T, std.mem.asBytes(dest));
@@ -34,13 +41,14 @@ pub const Network = struct {
 
     pub fn load(allocator: std.mem.Allocator, bytes: []const u8) !*Network {
         const size = 16 + 2 * (buckets * inputs * width + width + heads * 2 * width) + 4 * heads;
-        if (bytes.len != size or !std.mem.startsWith(u8, bytes, magic)) return error.InvalidWideNetwork;
+        if (bytes.len != size or !isWide(bytes)) return error.InvalidWideNetwork;
         const dims = [_]u16{ buckets, inputs, width, heads };
         inline for (dims, 0..) |dim, i| {
             if (std.mem.readInt(u16, bytes[8 + 2 * i ..][0..2], .little) != dim) return error.InvalidWideNetwork;
         }
         const n = try allocator.create(Network);
         errdefer allocator.destroy(n);
+        n.use_material = std.mem.startsWith(u8, bytes, magic);
         var rest = bytes[16..];
         readArray(i16, &n.feature_weights, &rest);
         readArray(i16, &n.hidden_bias, &rest);
@@ -235,14 +243,15 @@ pub const Network = struct {
 
     pub fn score(self: *const Network, acc: *const Acc, material: i32, pieces: u7, side: u1) i32 {
         const phase: usize = @min((pieces - 1) / 4, heads - 1);
+        const signed: i32 = if (!self.use_material) 0 else if (side == 0) material else -material;
         if (comptime use_avx2) {
             if (self.fast_sum[phase]) {
                 const position = @divTrunc(self.fastScore(acc, phase, side), qa * qa);
-                return (if (side == 0) material else -material) + position + self.output_bias[phase];
+                return signed + position + self.output_bias[phase];
             }
             if (self.chunk_safe[phase]) {
                 const position: i32 = @intCast(@divTrunc(self.chunkedScore(acc, phase, side), qa * qa));
-                return (if (side == 0) material else -material) + position + self.output_bias[phase];
+                return signed + position + self.output_bias[phase];
             }
         }
         const own = products(&acc.values[side], &self.output_weights[phase][0]);
@@ -253,6 +262,6 @@ pub const Network = struct {
         else
             @reduce(.Add, @as(Long, @intCast(own))) + @reduce(.Add, @as(Long, @intCast(other)));
         const position: i32 = @intCast(@divTrunc(total, qa * qa));
-        return (if (side == 0) material else -material) + position + self.output_bias[phase];
+        return signed + position + self.output_bias[phase];
     }
 };

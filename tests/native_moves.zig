@@ -104,6 +104,7 @@ test "wide incremental evaluation matches refresh across exceptional moves" {
     var wrapper = std.mem.zeroes(p.nnue.Network);
     wrapper.version = 3;
     const net = try allocator.create(p.wide_nnue.Network);
+    net.use_material = true;
     wrapper.wide_net = net;
     defer wrapper.deinit(allocator);
     for (&net.feature_weights, 0..) |*bucket, k| {
