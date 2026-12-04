@@ -53,6 +53,6 @@ Parentheses show the CCRL Blitz anchor ratings from 2026-11-21.
 | Defenchess 2.2 (3280) | 10–5–1 | 12.5/16 |
 | **Total** | **61–63–20** | **92.5/144** |
 
-Pollock scored 64% against these 9 older engines at 15+0.15, which implies about 3493 Elo. That number is by no means official or very robust.
+661M scored 64% against these 9 older engines at 15+0.15, which implies about 3493 Elo. That number is by no means official or very robust.
 
 [Played games and benchmark metadata](arena_archive_played_games/games.json)
