@@ -47,6 +47,16 @@ jobs:
       - name: Run UCI smoke test
         run: python tests/uci_smoke.py zig-out/bin/pollock.exe
 
+      - name: Check the 30B network
+        shell: pwsh
+        run: |
+          $bench = & .\zig-out\bin\pollock.exe bench --weights played\wide1024-30b.pnn
+          if ($LASTEXITCODE -ne 0 -or $bench -notmatch '^4184244 nodes ') {
+            throw "Expected bench signature 4184244 with the 30B network, got '$bench'"
+          }
+          python tests/uci_smoke.py zig-out/bin/pollock.exe --weights played/wide1024-30b.pnn
+          if ($LASTEXITCODE -ne 0) { throw 'UCI smoke test failed with the 30B network' }
+
       - name: Verify archived results
         run: python tests/verify_arena.py
 

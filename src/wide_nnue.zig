@@ -30,7 +30,7 @@ pub const Network = struct {
     square_correction: [heads]i32,
     chunk_safe: [heads]bool,
     chunk_correction: [heads]i64,
-    use_material: bool,
+    adds_fixed_material: bool,
 
     fn readArray(comptime T: type, dest: anytype, rest: *[]const u8) void {
         const flat = std.mem.bytesAsSlice(T, std.mem.asBytes(dest));
@@ -48,7 +48,7 @@ pub const Network = struct {
         }
         const n = try allocator.create(Network);
         errdefer allocator.destroy(n);
-        n.use_material = std.mem.startsWith(u8, bytes, magic);
+        n.adds_fixed_material = std.mem.startsWith(u8, bytes, magic);
         var rest = bytes[16..];
         readArray(i16, &n.feature_weights, &rest);
         readArray(i16, &n.hidden_bias, &rest);
@@ -243,7 +243,7 @@ pub const Network = struct {
 
     pub fn score(self: *const Network, acc: *const Acc, material: i32, pieces: u7, side: u1) i32 {
         const phase: usize = @min((pieces - 1) / 4, heads - 1);
-        const signed: i32 = if (!self.use_material) 0 else if (side == 0) material else -material;
+        const signed: i32 = if (!self.adds_fixed_material) 0 else if (side == 0) material else -material;
         if (comptime use_avx2) {
             if (self.fast_sum[phase]) {
                 const position = @divTrunc(self.fastScore(acc, phase, side), qa * qa);

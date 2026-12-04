@@ -104,7 +104,7 @@ test "wide incremental evaluation matches refresh across exceptional moves" {
     var wrapper = std.mem.zeroes(p.nnue.Network);
     wrapper.version = 3;
     const net = try allocator.create(p.wide_nnue.Network);
-    net.use_material = true;
+    net.adds_fixed_material = true;
     wrapper.wide_net = net;
     defer wrapper.deinit(allocator);
     for (&net.feature_weights, 0..) |*bucket, k| {
@@ -168,6 +168,29 @@ test "wide loader verifies dimensions and accumulator bounds and scores large he
     @memset(&accum.values[0], 255);
     try std.testing.expectEqual(@as(i32, 32767 * width), net.score(&accum, 0, 2, 0));
     try std.testing.expectEqual(@as(i32, -32768 * width), net.score(&accum, 0, 2, 1));
+}
+
+test "wide loader adds the fixed material term only for PLKNNUE3" {
+    const allocator = std.testing.allocator;
+    const width = p.wide_nnue.width;
+    const bytes = try allocator.alloc(u8, 16 + 2 * (8 * 768 * width + width + 8 * 2 * width) + 4 * 8);
+    defer allocator.free(bytes);
+    @memset(bytes, 0);
+    inline for ([_]u16{ 8, 768, width, 8 }, 0..) |v, i| std.mem.writeInt(u16, bytes[8 + i * 2 ..][0..2], v, .little);
+    const accum: p.wide_nnue.Acc = .{};
+    const cases = .{ .{ p.wide_nnue.magic, true }, .{ p.wide_nnue.magic_no_material, false } };
+    inline for (cases) |case| {
+        @memcpy(bytes[0..8], case[0]);
+        const net = try p.wide_nnue.Network.load(allocator, bytes);
+        defer allocator.destroy(net);
+        try std.testing.expectEqual(case[1], net.adds_fixed_material);
+        const material: i32 = if (case[1]) 500 else 0;
+        try std.testing.expectEqual(material, net.score(&accum, 500, 2, 0));
+        try std.testing.expectEqual(-material, net.score(&accum, 500, 2, 1));
+        var wrapper = try p.nnue.Network.load(allocator, bytes);
+        defer wrapper.deinit(allocator);
+        try std.testing.expect(wrapper.wide_net != null);
+    }
 }
 
 fn expectSpecialMoveRefresh(wrapper: *const p.nnue.Network) !void {
