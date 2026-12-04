@@ -1,6 +1,6 @@
 # Pollock
 
-Pollock is a single-threaded Zig chess engine for standard-chess UCI GUIs. This snapshot uses Pieter te Brake's (Pollock's co-creator) legal move generator and a Wide1024 network trained on 661,684,245 positions with evaluations from Leela Chess Zero's BT4 network.
+Pollock is a single-threaded Zig chess engine for standard-chess UCI GUIs. This snapshot uses Pieter te Brake's (Pollock's co-creator) legal move generator and a Wide1024 network trained on 30 billion positions with evaluations from Leela Chess Zero's BT4 network.
 
 ## Build and play
 
@@ -8,14 +8,14 @@ Use Zig 0.17.1.
 
 ```powershell
 zig build -Doptimize=ReleaseFast -j1
-.\zig-out\bin\pollock.exe uci --weights .\played\wide1024-661m.pnn
+.\zig-out\bin\pollock.exe uci --weights .\played\wide1024-30b.pnn
 ```
 
-In a chess GUI, add `zig-out\bin\pollock.exe` as a UCI engine and set `EvalFile` to the absolute path of `played\wide1024-661m.pnn`. Use standard chess and turn off pondering.
+In a chess GUI, add `zig-out\bin\pollock.exe` as a UCI engine and set `EvalFile` to the absolute path of `played\wide1024-30b.pnn`. Use standard chess and turn off pondering.
 
-The Windows bundle contains the exact native executable used for the games. After extracting it, run `.\pollock.exe uci --weights .\played\wide1024-661m.pnn`. This build uses AVX2, BMI1, BMI2, F16C, LZCNT and POPCNT. Build from source for a different CPU target.
+The Windows bundle of the 661M release contains the exact native executable used for its games. After extracting it, run `.\pollock.exe uci --weights .\played\wide1024-661m.pnn`. This build uses AVX2, BMI1, BMI2, F16C, LZCNT and POPCNT. Build from source for a different CPU target.
 
-See the [661M release provenance](docs/releases/wide1024-661m.md) for the match executable, build inputs, and training records.
+See [Wide1024 30B](docs/releases/wide1024-30b.md) for how the current network was trained and tested, and the [661M release provenance](docs/releases/wide1024-661m.md) for the earlier release.
 
 ## UCI support
 
@@ -36,7 +36,7 @@ To compare two builds or two networks on the clock, run a [paired Fastchess matc
 
 ## Games
 
-This release archives 144 Fastchess games against nine opponents from the original gauntlet. Each matchup uses eight openings with both colors, 15 seconds plus 0.15 seconds per move, one thread, and 64 MiB hash where supported.
+The 661M release archives 144 Fastchess games against nine opponents from the original gauntlet. Each matchup uses eight openings with both colors, 15 seconds plus 0.15 seconds per move, one thread, and 64 MiB hash where supported.
 
 Parentheses show the CCRL Blitz anchor ratings from 2026-11-21.
 
