@@ -13,7 +13,7 @@ const Position = pollock.Position;
 const Rank = pollock.Rank;
 const Square = pollock.Square;
 
-pub const MoveList = std.ArrayList(Move);
+const MoveList = pollock.MoveList;
 
 /// Selects which legal moves `generateLegalMoves` produces.
 pub const GenerationType = enum {
@@ -33,7 +33,7 @@ pub fn generateLegalMoves(
     moves: *MoveList,
     comptime generation_type: GenerationType,
 ) void {
-    std.debug.assert(moves.capacity - moves.items.len >= Move.max_moves);
+    std.debug.assert(moves.len == 0);
 
     const checkers = position.checkers();
 
@@ -96,7 +96,7 @@ pub fn generateLegalMoves(
             const pinned_rook = position.blockers(us) & rook_square.bitboard() != bitboard.empty;
 
             if (!path_attackers and !pinned_rook)
-                moves.appendAssumeCapacity(.castle(king_square, rook_square));
+                moves.append(.castle(king_square, rook_square));
         }
     }
 }
@@ -151,7 +151,7 @@ fn appendMoves(
     var attacks_left = attacks;
 
     while (attacks_left != bitboard.empty)
-        moves.appendAssumeCapacity(.normal(source, bitboard.popLsb(&attacks_left)));
+        moves.append(.normal(source, bitboard.popLsb(&attacks_left)));
 }
 
 /// Appends the legal pawn moves of `us` to `moves`. `target` is only read for evasions.
@@ -248,7 +248,7 @@ fn generatePawnMoves(
         std.debug.assert(en_passant_attackers != bitboard.empty);
 
         while (en_passant_attackers != bitboard.empty)
-            moves.appendAssumeCapacity(.enPassant(bitboard.popLsb(&en_passant_attackers), en_passant_square));
+            moves.append(.enPassant(bitboard.popLsb(&en_passant_attackers), en_passant_square));
     }
 }
 
@@ -264,7 +264,7 @@ fn appendPawnMoves(
         const destination = bitboard.popLsb(&pawns_left);
         const source = destination.step(-direction);
 
-        moves.appendAssumeCapacity(.normal(source, destination));
+        moves.append(.normal(source, destination));
     }
 }
 
@@ -280,11 +280,11 @@ fn appendPromotions(
 ) void {
     const source = destination.step(-direction);
 
-    moves.appendAssumeCapacity(.promotion(source, destination, .queen));
+    moves.append(.promotion(source, destination, .queen));
 
     if ((generation_type == .captures and capture) or generation_type != .captures) {
-        moves.appendAssumeCapacity(.promotion(source, destination, .rook));
-        moves.appendAssumeCapacity(.promotion(source, destination, .bishop));
-        moves.appendAssumeCapacity(.promotion(source, destination, .knight));
+        moves.append(.promotion(source, destination, .rook));
+        moves.append(.promotion(source, destination, .bishop));
+        moves.append(.promotion(source, destination, .knight));
     }
 }

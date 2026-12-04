@@ -20,9 +20,6 @@ pub const Move = packed struct(u16) {
     /// Only meaningful for promotions, otherwise always `.knight` so equal moves compare equal.
     promotion_piece: Promotion = .knight,
 
-    /// Upper bound on the number of legal moves in any position, used to size move lists.
-    pub const max_moves = 256;
-
     /// The null move, with source equal to destination. No legal move looks like this.
     pub const null_move: Move = .{};
 

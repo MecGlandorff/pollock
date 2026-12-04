@@ -177,11 +177,69 @@ fn setOption(uci: *Uci, tokens: *Tokens) void {
 }
 
 fn go(uci: *Uci, tokens: *Tokens) void {
-    _ = tokens; // TODO: parse wtime, btime, depth, movetime, infinite, ...
-    const limits: Limits = .{};
+    const limits: Limits = parseLimits(uci, tokens);
 
     uci.engine.go(limits, uci.listener()) catch |err|
         uci.infoString("go failed: {s}", .{@errorName(err)});
+}
+
+fn parseLimits(uci: *Uci, tokens: *Tokens) Limits {
+    const Keyword = enum {
+        wtime,
+        btime,
+        winc,
+        binc,
+        movestogo,
+        movetime,
+        depth,
+        nodes,
+        mate,
+        infinite,
+        ponder,
+        searchmoves,
+    };
+
+    var limits: Limits = .{};
+
+    while (tokens.next()) |token| {
+        const keyword = std.meta.stringToEnum(Keyword, token) orelse continue;
+        switch (keyword) {
+            .wtime => limits.wtime = uci.nextNumber(tokens, token),
+            .btime => limits.btime = uci.nextNumber(tokens, token),
+            .winc => limits.winc = uci.nextNumber(tokens, token),
+            .binc => limits.binc = uci.nextNumber(tokens, token),
+            .movestogo => limits.movestogo = narrow(u32, uci.nextNumber(tokens, token)),
+            .movetime => limits.movetime = uci.nextNumber(tokens, token),
+            .depth => limits.depth = @min(narrow(u32, uci.nextNumber(tokens, token)), search.max_search_depth),
+            .nodes => limits.nodes = uci.nextNumber(tokens, token),
+            .mate => limits.mate = narrow(u32, uci.nextNumber(tokens, token)),
+            .infinite => limits.infinite = true,
+            .ponder => limits.ponder = true,
+            .searchmoves => break, // TODO
+        }
+    }
+
+    return limits;
+}
+
+/// Reads the next token as a non-negative number. Negative values (some GUIs send a negative
+/// `wtime` when flagging) clamp to 0. Reports and returns null on garbage.
+fn nextNumber(uci: *Uci, tokens: *Tokens, keyword: []const u8) ?u64 {
+    const text = tokens.next() orelse {
+        uci.infoString("go {s}: missing value", .{keyword});
+        return null;
+    };
+
+    const value = std.fmt.parseInt(i64, text, 10) catch {
+        uci.infoString("go {s}: invalid value '{s}'", .{ keyword, text });
+        return null;
+    };
+
+    return @intCast(@max(value, 0));
+}
+
+fn narrow(comptime T: type, value: ?u64) ?T {
+    return @intCast(@min(value orelse return null, std.math.maxInt(T)));
 }
 
 fn infoString(

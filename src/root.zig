@@ -40,5 +40,6 @@ pub const Engine = @import("Engine.zig");
 pub const Output = @import("Output.zig");
 pub const Limits = @import("Limits.zig");
 pub const ThreadPool = @import("ThreadPool.zig");
+pub const MoveList = @import("MoveList.zig");
 
 pub const search = @import("search.zig");
