@@ -29,8 +29,16 @@ pub const Worker = struct {
 
 pub const ResizeError = error{OutOfMemory} || std.Thread.SpawnError;
 
-pub fn init(io: std.Io, allocator: std.mem.Allocator, shared: *search.Shared) ThreadPool {
-    return .{ .io = io, .allocator = allocator, .shared = shared };
+pub fn init(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    shared: *search.Shared,
+) ThreadPool {
+    return .{
+        .io = io,
+        .allocator = allocator,
+        .shared = shared,
+    };
 }
 
 /// Only call while no search is running. On failure the pool is left empty (`workers.len == 0`).
@@ -69,14 +77,17 @@ pub fn shutdown(pool: *ThreadPool) void {
 
     pool.allocator.free(pool.workers);
     pool.allocator.free(pool.shared.counters);
-    pool.workers = &.{};
-    pool.shared.counters = &.{};
+
+    pool.workers = undefined;
+    pool.shared.counters = undefined;
 }
 
 fn stopWorkers(pool: *ThreadPool, workers: []Worker) void {
     pool.mutex.lockUncancelable(pool.io);
+
     pool.quit = true;
     pool.wake.broadcast(pool.io);
+
     pool.mutex.unlock(pool.io);
 
     for (workers) |*worker|
@@ -84,39 +95,43 @@ fn stopWorkers(pool: *ThreadPool, workers: []Worker) void {
 }
 
 /// Wakes every worker for one search. Returns immediately.
-pub fn start(pool: *ThreadPool) void {
+pub fn wakeWorkers(pool: *ThreadPool) void {
     // The previous search may still be in its tail (worker 0 printing `bestmove`).
     pool.waitIdle();
 
     pool.mutex.lockUncancelable(pool.io);
-    defer pool.mutex.unlock(pool.io);
 
     pool.generation += 1;
     pool.active = pool.workers.len;
     pool.wake.broadcast(pool.io);
+
+    pool.mutex.unlock(pool.io);
 }
 
 /// Blocks until every worker has left the current search, `bestmove` included.
 pub fn waitIdle(pool: *ThreadPool) void {
     pool.mutex.lockUncancelable(pool.io);
-    defer pool.mutex.unlock(pool.io);
 
     while (pool.active != 0)
         pool.idle.waitUncancelable(pool.io, &pool.mutex);
+
+    pool.mutex.unlock(pool.io);
 }
 
 /// For worker 0: blocks until every other worker has finished.
 fn waitHelpers(pool: *ThreadPool) void {
     pool.mutex.lockUncancelable(pool.io);
-    defer pool.mutex.unlock(pool.io);
 
     while (pool.active > 1)
         pool.idle.waitUncancelable(pool.io, &pool.mutex);
+
+    pool.mutex.unlock(pool.io);
 }
 
 fn run(worker: *Worker) void {
     const pool = worker.pool;
     const shared = pool.shared;
+
     var served: u64 = 0;
 
     while (true) {
@@ -130,11 +145,11 @@ fn run(worker: *Worker) void {
             if (pool.quit)
                 return;
 
-            served = pool.generation;
+            served = pool.generation; // Increased by UCI thread.
         }
 
         // Search without holding the lock.
-        worker.searcher.startSearch();
+        worker.searcher.iterativeDeepening();
 
         if (worker.searcher.id == 0) {
             // Main worker finished (time, depth or stop): stop helpers, wait for them to park,
@@ -142,12 +157,15 @@ fn run(worker: *Worker) void {
             shared.stop.store(true, .release);
             pool.waitHelpers();
             shared.searching.store(false, .release);
+
             worker.searcher.report();
         }
 
         pool.mutex.lockUncancelable(pool.io);
+
         pool.active -= 1;
         pool.idle.broadcast(pool.io);
+
         pool.mutex.unlock(pool.io);
     }
 }

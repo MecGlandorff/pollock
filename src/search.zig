@@ -101,7 +101,7 @@ pub const Searcher = struct {
     }
 
     /// Iterative deepening. Runs on every worker.
-    pub fn startSearch(searcher: *Searcher) void {
+    pub fn iterativeDeepening(searcher: *Searcher) void {
         searcher.prepare();
 
         // TODO: loop until depth limit / `shared.stop`.

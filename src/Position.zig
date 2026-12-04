@@ -26,6 +26,7 @@ castling_rook_square: [Castling.count]Square,
 /// Indexed by `Castling.index()`. Only valid for rights that exist in the position.
 castling_path: [Castling.count]Bitboard,
 game_ply: usize,
+plies_since_root: usize,
 side_to_move: Color,
 chess960: bool,
 
@@ -128,6 +129,10 @@ pub fn enPassantSquare(position: *const Position) ?Square {
 /// Returns the Zobrist key of `position`.
 pub fn zobristKey(position: *const Position) ZobristKey {
     return position.state.zobrist_key;
+}
+
+pub fn halfmoveClock(position: *const Position) u32 {
+    return position.state.halfmove_clock;
 }
 
 /// Returns whether any square on the castling path of `castling_right` in `position` is occupied. The castling king
@@ -513,8 +518,9 @@ pub fn setFen(
         .castling_rights_mask = .initFill(.none),
         .castling_rook_square = @splat(undefined), // Only read for rights that are set.
         .castling_path = @splat(undefined), // Only read for rights that are set.
-        .side_to_move = undefined, // Set below.
         .game_ply = undefined, // Set below.
+        .plies_since_root = 0,
+        .side_to_move = undefined, // Set below.
         .chess960 = chess960,
     };
 

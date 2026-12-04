@@ -2,47 +2,76 @@ const std = @import("std");
 
 const pollock = @import("pollock");
 const Limits = pollock.Limits;
+const Move = pollock.Move;
 const Position = pollock.Position;
 const search = pollock.search;
 const ThreadPool = pollock.ThreadPool;
+const ZobristKey = pollock.ZobristKey;
 
 const Engine = @This();
 
-pub const max_game_plies = 4096;
+/// The root plus up to 100 plies before it: enough for the 100-ply draw rule.
+pub const max_state_history = 100 + 1;
 
 allocator: std.mem.Allocator,
 pool: ThreadPool,
 shared: search.Shared,
 
 root_position: Position,
-states: []Position.State,
-state_count: usize,
+/// Ring buffer of game states. `states[head]` is the root's state; older ones are reached
+/// through `previous` links.
+states: [max_state_history]Position.State,
+state_head: usize,
 
 options: Options,
 
-/// In place: `root_position` and the pool point into `engine`, so it must never move.
-pub fn init(engine: *Engine, allocator: std.mem.Allocator, io: std.Io) !void {
+pub fn init(
+    engine: *Engine,
+    allocator: std.mem.Allocator,
+    io: std.Io,
+) !void {
     engine.* = .{
         .allocator = allocator,
         .pool = .init(io, allocator, &engine.shared),
         .shared = .{ .root = &engine.root_position },
         .root_position = undefined,
-        .states = try allocator.alloc(Position.State, max_game_plies),
-        .state_count = undefined,
+        .states = undefined,
+        .state_head = 0,
         .options = .{},
     };
-    errdefer allocator.free(engine.states);
 
-    engine.root_position.setStartPosition(&engine.states[0]);
-    engine.state_count = 1;
+    engine.setStartPosition();
 
     try engine.pool.resize(@intCast(engine.options.threads.value));
+}
+
+pub fn setFen(engine: *Engine, fen: []const u8) !void {
+    engine.state_head = 0;
+    try engine.root_position.setFen(&engine.states[0], fen, engine.options.chess960.value);
+}
+
+pub fn setStartPosition(engine: *Engine) void {
+    engine.state_head = 0;
+    engine.root_position.setStartPosition(&engine.states[0]);
+}
+
+pub fn setKiwipetePosition(engine: *Engine) void {
+    engine.state_head = 0;
+    engine.root_position.setKiwipetePosition(&engine.states[0]);
+}
+
+/// For each move of `position ... moves ...`. Must not be called while searching.
+pub fn applyMove(engine: *Engine, move: Move) void {
+    const next = (engine.head + 1) % max_state_history;
+
+    // `doMove` links `next.previous` to the old root, then `next` becomes the root.
+    engine.root_position.doMove(move, &engine.states[next]);
+    engine.head = next;
 }
 
 pub fn deinit(engine: *Engine) void {
     engine.stop();
     engine.pool.shutdown();
-    engine.allocator.free(engine.states);
 }
 
 pub const GoError = error{ AlreadySearching, NoWorkers };
@@ -58,7 +87,7 @@ pub fn go(engine: *Engine, limits: Limits, listener: search.Listener) GoError!vo
     engine.shared.listener = listener;
     engine.shared.stop.store(false, .release);
     engine.shared.searching.store(true, .release);
-    engine.pool.start();
+    engine.pool.wakeWorkers();
 }
 
 /// Asks the search to stop and blocks until `bestmove` has been reported.

@@ -28,7 +28,13 @@ pub fn init(
     reader: *std.Io.Reader,
     output: *Output,
 ) !void {
-    uci.* = .{ .engine = undefined, .cli_args = cli_args, .reader = reader, .output = output };
+    uci.* = .{
+        .engine = undefined,
+        .cli_args = cli_args,
+        .reader = reader,
+        .output = output,
+    };
+
     try uci.engine.init(allocator, io);
 }
 
