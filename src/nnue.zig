@@ -29,7 +29,7 @@ pub const Network = struct {
     wide_net: ?*wide.Network = null,
 
     pub fn load(allocator: std.mem.Allocator, json: []const u8) !Network {
-        if (std.mem.startsWith(u8, json, wide.magic)) {
+        if (wide.isWide(json)) {
             var net = std.mem.zeroes(Network);
             net.version = 3;
             net.wide_net = try wide.Network.load(allocator, json);
