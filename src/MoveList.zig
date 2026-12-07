@@ -9,7 +9,7 @@ const MoveList = @This();
 const max_moves = 256;
 const capacity = max_moves;
 
-items: [max_moves]Move,
+items: [max_moves]Move = undefined,
 len: usize = 0,
 
 pub fn append(moves: *MoveList, move: Move) void {
@@ -19,7 +19,7 @@ pub fn append(moves: *MoveList, move: Move) void {
     moves.len += 1;
 }
 
-pub fn slice(moves: *const MoveList) []Move {
+pub fn slice(moves: *const MoveList) []const Move {
     return moves.items[0..moves.len];
 }
 

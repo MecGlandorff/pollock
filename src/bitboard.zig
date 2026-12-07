@@ -22,11 +22,11 @@ fn lineMask(
     var mask: Bitboard = empty;
 
     inline for (.{ direction1, direction2 }) |d| {
-        var destination = validStep(square, d);
+        var dest = validStep(square, d);
 
-        while (destination != empty) {
-            mask |= destination;
-            destination = shift(destination, d);
+        while (dest != empty) {
+            mask |= dest;
+            dest = shift(dest, d);
         }
     }
 
@@ -218,9 +218,9 @@ fn sliderAttacks(
 /// Comptime function that returns `square` displaced by `step` as a bitboard, or empty if the displacement leaves the
 /// board or wraps around its edge. A step moves at most two files, which allows knight steps.
 inline fn validStep(comptime square: Square, comptime step: i32) Bitboard {
-    const destination = std.enums.fromInt(Square, @backingInt(square) + step);
+    const dest = std.enums.fromInt(Square, @backingInt(square) + step);
 
-    if (destination) |d| {
+    if (dest) |d| {
         const file_distance = @abs(@as(i32, @backingInt(square.file())) - @backingInt(d.file()));
         if (file_distance <= 2)
             return d.bitboard();

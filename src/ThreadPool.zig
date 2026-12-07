@@ -78,8 +78,8 @@ pub fn shutdown(pool: *ThreadPool) void {
     pool.allocator.free(pool.workers);
     pool.allocator.free(pool.shared.counters);
 
-    pool.workers = undefined;
-    pool.shared.counters = undefined;
+    pool.workers = &.{};
+    pool.shared.counters = &.{};
 }
 
 fn stopWorkers(pool: *ThreadPool, workers: []Worker) void {

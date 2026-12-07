@@ -10,6 +10,11 @@ const Position = pollock.Position;
 
 pub const max_search_depth = 256;
 
+/// Internal score scale. `Score` (cp/mate) is only used for reporting.
+const infinity: i32 = 32000;
+const mate_value: i32 = 31000;
+const mate_bound: i32 = mate_value - max_search_depth;
+
 pub const Score = union(enum) {
     cp: i32,
     /// Signed number of moves until mate (negative: we are getting mated).
@@ -42,7 +47,7 @@ pub const Counter = struct {
 /// Unwinds the recursion when the search is aborted.
 pub const SearchError = error{Stopped};
 
-// State shared by all workers. `limits` and `listener` are written by `Engine.go` before the
+/// State shared by all workers. `limits` and `listener` are written by `Engine.go` before the
 /// pool is woken, and are read-only during the search.
 pub const Shared = struct {
     stop: std.atomic.Value(bool) = .init(false),
@@ -59,6 +64,16 @@ pub const Shared = struct {
     // tt: TranspositionTable,
 };
 
+fn toScore(value: i32) Score {
+    if (value >= mate_bound)
+        return .{ .mate = @divTrunc(mate_value - value + 1, 2) };
+
+    if (value <= -mate_bound)
+        return .{ .mate = -@divTrunc(mate_value + value, 2) };
+
+    return .{ .cp = value };
+}
+
 /// Per-thread search state. Initialized in place and never moved.
 pub const Searcher = struct {
     id: usize,
@@ -68,8 +83,10 @@ pub const Searcher = struct {
     position: Position,
     /// `states[ply]`; one extra slot because `doMove` at the deepest ply writes `ply + 1`.
     states: [max_search_depth + 1]Position.State,
+
     root_moves: MoveList,
 
+    /// Triangular PV table: `pv_table[ply][0..pv_len[ply]]` is the PV from that ply.
     pv_table: [max_search_depth + 1][max_search_depth]Move,
     pv_len: [max_search_depth + 1]usize,
 
@@ -84,20 +101,18 @@ pub const Searcher = struct {
         shared: *Shared,
         counter: *Counter,
     ) void {
-        searcher.* = .{
-            .id = id,
-            .shared = shared,
-            .counter = counter,
-            .position = undefined,
-            .states = undefined,
-            .root_moves = .ini,
-            .pv_table = undefined,
-            .pv_len = @splat(0),
-            .nodes = 0,
-            .seldepth = 0,
-            .best = null,
-            .ponder = null,
-        };
+        searcher.id = id;
+        searcher.shared = shared;
+        searcher.counter = counter;
+        searcher.position = undefined;
+        searcher.states = undefined;
+        searcher.root_moves = .{};
+        searcher.pv_table = undefined;
+        searcher.pv_len = @splat(0);
+        searcher.nodes = 0;
+        searcher.seldepth = 0;
+        searcher.best = null;
+        searcher.ponder = null;
     }
 
     /// Runs on the worker's own thread, so the root copies happen in parallel.
@@ -106,16 +121,15 @@ pub const Searcher = struct {
         searcher.seldepth = 0;
         searcher.best = null;
         searcher.ponder = null;
-        searcher.pv_len = 0;
+        searcher.pv_len = @splat(0);
         searcher.counter.value.store(0, .monotonic);
 
         searcher.position = searcher.shared.root.*;
         searcher.states[0] = searcher.position.state.*;
         searcher.position.state = &searcher.states[0];
 
-        move_generation.generateLegalMoves(searcher.position, &searcher.root_moves);
-
-        @memset(&searcher.pv_len, 0);
+        searcher.root_moves.clear();
+        move_generation.generateLegalMoves(&searcher.position, &searcher.root_moves, .all);
     }
 
     /// Iterative deepening. Runs on every worker.
@@ -133,7 +147,7 @@ pub const Searcher = struct {
             const score = searcher.rootSearch(depth) catch break;
 
             if (searcher.pv_len[0] == 0)
-                break; // no legal moves
+                break; // No legal moves.
 
             searcher.best = searcher.pv_table[0][0];
             searcher.ponder = if (searcher.pv_len[0] > 1) searcher.pv_table[0][1] else null;
@@ -152,20 +166,98 @@ pub const Searcher = struct {
             searcher.waitForStop();
     }
 
-    /// Stub for the root of alpha-beta. Replace with the real search; it must set `pv` and
-    /// `pv_len` on success, and `try` every recursive call.
     fn rootSearch(searcher: *Searcher, depth: u32) SearchError!Score {
-        _ = depth;
-        try searcher.countNode();
+        const value = try searcher.search(@intCast(depth), -infinity, infinity, 0);
 
-        // TODO: alpha-beta over `root_moves`.
-        return .{ .cp = 0 };
+        return toScore(value);
+    }
+
+    /// Fail-soft negamax alpha-beta. Every recursive call is `try`'d, so `error.Stopped`
+    /// unwinds the whole tree.
+    fn search(
+        searcher: *Searcher,
+        depth: i32,
+        alpha_in: i32,
+        beta: i32,
+        ply: usize,
+    ) SearchError!i32 {
+        searcher.pv_len[ply] = 0;
+
+        try searcher.countNode();
+        searcher.seldepth = @max(searcher.seldepth, @as(u32, @intCast(ply)));
+
+        if (ply > 0 and searcher.isDraw())
+            return 0;
+
+        if (ply >= max_search_depth or depth <= 0)
+            return searcher.evaluate(); // TODO: quiescence search
+
+        // Non-root nodes generate into a local list; the root reuses the prepared one.
+        var local: MoveList = .{};
+        const list: *const MoveList = if (ply == 0) &searcher.root_moves else blk: {
+            move_generation.generateLegalMoves(&searcher.position, &local, .all);
+            break :blk &local;
+        };
+        const moves = list.slice();
+
+        // No legal moves: mated (prefer shorter mates) or stalemate.
+        if (moves.len == 0)
+            return 0;
+        // return if (searcher.position.inCheck()) -mate_value + @as(i32, @intCast(ply)) else 0;
+
+        var alpha = alpha_in;
+        var best_value: i32 = -infinity;
+
+        for (moves) |move| {
+            searcher.position.doMove(move, &searcher.states[ply + 1]);
+            const result = searcher.search(depth - 1, -beta, -alpha, ply + 1);
+            // Undo before unwrapping, so an abort leaves the position restored.
+            searcher.position.undoMove(move);
+
+            const value = -(try result);
+
+            if (value > best_value) {
+                best_value = value;
+
+                if (value > alpha) {
+                    alpha = value;
+
+                    // PV = this move followed by the child's PV.
+                    const child_len = searcher.pv_len[ply + 1];
+                    searcher.pv_table[ply][0] = move;
+                    @memcpy(
+                        searcher.pv_table[ply][1 .. 1 + child_len],
+                        searcher.pv_table[ply + 1][0..child_len],
+                    );
+                    searcher.pv_len[ply] = 1 + child_len;
+
+                    if (alpha >= beta)
+                        break; // Beta cutoff.
+                }
+            }
+        }
+
+        return best_value;
+    }
+
+    fn isDraw(searcher: *const Searcher) bool {
+        const position = &searcher.position;
+
+        return position.halfmoveClock() >= 100 or position.state.repetition != 0;
+    }
+
+    /// Static evaluation from the side to move's point of view.
+    fn evaluate(searcher: *const Searcher) i32 {
+        _ = searcher;
+
+        return 0; // TODO
     }
 
     /// Call once per node. Publishes the count and polls for stop every 1024 nodes.
     fn countNode(searcher: *Searcher) SearchError!void {
         searcher.nodes += 1;
-        if (searcher.nodes % 1024 != 0) return;
+        if (searcher.nodes % 1024 != 0)
+            return;
 
         const shared = searcher.shared;
         searcher.counter.value.store(searcher.nodes, .monotonic);
@@ -176,6 +268,7 @@ pub const Searcher = struct {
         if (searcher.id == 0) {
             if (searcher.totalNodes() >= (shared.limits.nodes orelse std.math.maxInt(u64)))
                 return error.Stopped;
+
             // TODO(time): if (shared.time_manager.hardExpired(nowMs())) return error.Stopped;
         }
     }
@@ -198,7 +291,7 @@ pub const Searcher = struct {
             .nodes = searcher.totalNodes(),
             .time_ms = 0, // TODO(time)
             .hashfull = 0, // TODO(tt)
-            .pv = searcher.pv[0..searcher.pv_len],
+            .pv = searcher.pv_table[0][0..searcher.pv_len[0]],
         });
     }
 

@@ -67,6 +67,8 @@ pub fn applyMove(engine: *Engine, move: Move) void {
     // `doMove` links `next.previous` to the old root, then `next` becomes the root.
     engine.root_position.doMove(move, &engine.states[next]);
     engine.head = next;
+
+    engine.root_position.plies_since_start = @min(engine.root_position.plies_since_start, 100);
 }
 
 pub fn deinit(engine: *Engine) void {

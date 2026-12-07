@@ -3,6 +3,7 @@ const std = @import("std");
 const pollock = @import("pollock");
 const info = pollock.info;
 const search = pollock.search;
+const perft_mod = pollock.perft;
 
 const Engine = pollock.Engine;
 const Limits = pollock.Limits;
@@ -69,6 +70,8 @@ pub fn loop(uci: *Uci) !void {
         stop,
         ponderhit,
         quit,
+        perft,
+        divide,
         bench,
         speedtest,
         eval,
@@ -112,6 +115,8 @@ pub fn loop(uci: *Uci) !void {
                 // TODO
             },
             .quit => break,
+            .perft => uci.perft(&tokens, false),
+            .divide => uci.perft(&tokens, true),
             .bench => {
                 // TODO
             },
@@ -177,7 +182,7 @@ fn setOption(uci: *Uci, tokens: *Tokens) void {
 }
 
 fn go(uci: *Uci, tokens: *Tokens) void {
-    const limits: Limits = parseLimits(uci, tokens);
+    const limits = parseLimits(uci, tokens);
 
     uci.engine.go(limits, uci.listener()) catch |err|
         uci.infoString("go failed: {s}", .{@errorName(err)});
@@ -210,7 +215,10 @@ fn parseLimits(uci: *Uci, tokens: *Tokens) Limits {
             .binc => limits.binc = uci.nextNumber(tokens, token),
             .movestogo => limits.movestogo = narrow(u32, uci.nextNumber(tokens, token)),
             .movetime => limits.movetime = uci.nextNumber(tokens, token),
-            .depth => limits.depth = @min(narrow(u32, uci.nextNumber(tokens, token)), search.max_search_depth),
+            .depth => limits.depth = if (narrow(u32, uci.nextNumber(tokens, token))) |depth|
+                @min(depth, search.max_search_depth)
+            else
+                null,
             .nodes => limits.nodes = uci.nextNumber(tokens, token),
             .mate => limits.mate = narrow(u32, uci.nextNumber(tokens, token)),
             .infinite => limits.infinite = true,
@@ -226,12 +234,12 @@ fn parseLimits(uci: *Uci, tokens: *Tokens) Limits {
 /// `wtime` when flagging) clamp to 0. Reports and returns null on garbage.
 fn nextNumber(uci: *Uci, tokens: *Tokens, keyword: []const u8) ?u64 {
     const text = tokens.next() orelse {
-        uci.infoString("go {s}: missing value", .{keyword});
+        uci.infoString("{s}: missing value", .{keyword});
         return null;
     };
 
     const value = std.fmt.parseInt(i64, text, 10) catch {
-        uci.infoString("go {s}: invalid value '{s}'", .{ keyword, text });
+        uci.infoString("{s}: invalid value '{s}'", .{ keyword, text });
         return null;
     };
 
@@ -239,7 +247,9 @@ fn nextNumber(uci: *Uci, tokens: *Tokens, keyword: []const u8) ?u64 {
 }
 
 fn narrow(comptime T: type, value: ?u64) ?T {
-    return @intCast(@min(value orelse return null, std.math.maxInt(T)));
+    const v = value orelse return null;
+
+    return @intCast(@min(v, std.math.maxInt(T)));
 }
 
 fn infoString(
@@ -280,8 +290,10 @@ fn printInfo(
         .{ search_info.nodes, nps, search_info.hashfull, search_info.time_ms },
     );
 
-    for (search_info.pv) |move|
+    for (search_info.pv) |move| {
         try uci.writeMove(writer, move);
+        try writer.writeByte(' ');
+    }
 
     try writer.writeByte('\n');
 }
@@ -329,14 +341,40 @@ fn writeMove(
 ) !void {
     std.debug.assert(!move.isNull());
 
-    const source = move.source;
-    const destination: Square = if (move.kind == .castle and !uci.engine.options.chess960.value)
-        .fromCoords(if (source.less(move.destination)) .g else .c, source.rank())
+    const src = move.src;
+    const dest: Square = if (move.kind == .castle and !uci.engine.options.chess960.value)
+        .fromCoords(if (src.less(move.dest)) .g else .c, src.rank())
     else
-        move.destination;
+        move.dest;
 
-    try writer.print("{s}{s}", .{ @tagName(source), @tagName(destination) });
+    try writer.print("{s}{s}", .{ @tagName(src), @tagName(dest) });
 
     if (move.kind == .promotion)
         try writer.writeByte(move.promotionChar());
+}
+
+/// `perft N` and `divide N`. Runs on the input thread, so `stop` can't interrupt it.
+fn perft(uci: *Uci, tokens: *Tokens, divide: bool) void {
+    if (uci.engine.shared.searching.load(.acquire))
+        return uci.infoString("perft: search running", .{});
+
+    const depth = uci.nextNumber(tokens, if (divide) "divide" else "perft") orelse return;
+
+    uci.runPerft(@intCast(@min(depth, search.max_search_depth)), divide);
+}
+
+fn runPerft(uci: *Uci, depth: u8, do_divide: bool) void {
+    var position = uci.engine.root_position;
+    var state = position.state.*;
+    position.state = &state;
+
+    const writer = uci.output.lock();
+    defer uci.output.unlock();
+
+    const nodes = if (do_divide)
+        perft_mod.divide(&position, depth, writer, uci, writeMove) catch return
+    else
+        perft_mod.perft(&position, depth);
+
+    writer.print("Nodes searched: {d}\n", .{nodes}) catch {};
 }

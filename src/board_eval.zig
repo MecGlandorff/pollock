@@ -27,26 +27,26 @@ pub const Change = struct {
     pub inline fn after(pos: *const Position, move: Move) Change {
         const us = pos.sideToMove().opposite();
         if (move.kind == .castle) {
-            const short = move.source.less(move.destination);
+            const short = move.src.less(move.dest);
             const k = Piece.create(us, .king);
             return .{
-                .from = move.source,
+                .from = move.src,
                 .to = .relative(if (short) .g1 else .c1, us),
                 .moving = k,
                 .placed = k,
                 .taken = null,
-                .capture_square = move.destination,
-                .rook = .{ .from = move.destination, .to = .relative(if (short) .f1 else .d1, us) },
+                .capture_square = move.dest,
+                .rook = .{ .from = move.dest, .to = .relative(if (short) .f1 else .d1, us) },
             };
         }
-        const placed = pos.onSquare(move.destination).?;
+        const placed = pos.onSquare(move.dest).?;
         return .{
-            .from = move.source,
-            .to = move.destination,
+            .from = move.src,
+            .to = move.dest,
             .moving = if (move.kind == .promotion) .create(us, .pawn) else placed,
             .placed = placed,
             .taken = pos.state.captured_piece,
-            .capture_square = if (move.kind == .en_passant) .fromCoords(move.destination.file(), move.source.rank()) else move.destination,
+            .capture_square = if (move.kind == .en_passant) .fromCoords(move.dest.file(), move.src.rank()) else move.dest,
             .rook = null,
         };
     }
@@ -113,8 +113,7 @@ pub const FrameCache = struct {
         return bits;
     }
 
-    fn changedColumns(net: *const wide.Network, frame: king.Frame, side: u1, old: *const [12]u64, new: *const [12]u64,
-        remove: *[32]*const Column, add: *[32]*const Column) [2]usize {
+    fn changedColumns(net: *const wide.Network, frame: king.Frame, side: u1, old: *const [12]u64, new: *const [12]u64, remove: *[32]*const Column, add: *[32]*const Column) [2]usize {
         var removed: usize = 0;
         var added: usize = 0;
         for (old, new, 0..) |a, b, index| {
@@ -174,7 +173,6 @@ pub const FrameCache = struct {
         entry.pieces = pieces;
     }
 };
-
 
 pub fn refresh(pos: *const Position, net: ?*const wide.Network) Acc {
     return refreshImpl(pos, net, null);

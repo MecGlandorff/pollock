@@ -6,21 +6,21 @@ const Square = pollock.Square;
 
 /// A move packed into 16 bits:
 ///
-///     Bits 0-5:   destination square,
-///     Bits 6-11:  source square,
+///     Bits 0-5:   dest square,
+///     Bits 6-11:  src square,
 ///     Bits 12-13: move type,
 ///     Bits 14-15: promotion piece type (knight to queen).
 ///
-/// Castling is encoded as the king moving onto its own rook (source is the king square, destination is the rook
+/// Castling is encoded as the king moving onto its own rook (src is the king square, dest is the rook
 /// square), in both standard and Chess960 mode. `print` converts it to the king's two-square move in standard mode.
 pub const Move = packed struct(u16) {
-    destination: Square = .a1,
-    source: Square = .a1,
+    dest: Square = .a1,
+    src: Square = .a1,
     kind: Kind = .normal,
     /// Only meaningful for promotions, otherwise always `.knight` so equal moves compare equal.
     promotion_piece: Promotion = .knight,
 
-    /// The null move, with source equal to destination. No legal move looks like this.
+    /// The null move, with src equal to dest. No legal move looks like this.
     pub const null_move: Move = .{};
 
     pub const Kind = enum(u2) {
@@ -39,29 +39,29 @@ pub const Move = packed struct(u16) {
 
     /// Returns whether `move` is the null move.
     pub inline fn isNull(move: Move) bool {
-        return move.source == move.destination;
+        return move.src == move.dest;
     }
 
-    /// Creates a move from `source` to `destination` with `kind` and `promotion_piece`.
-    pub inline fn create(source: Square, destination: Square, kind: Kind, promotion_piece: Promotion) Move {
-        std.debug.assert(source != destination);
+    /// Creates a move from `src` to `dest` with `kind` and `promotion_piece`.
+    pub inline fn create(src: Square, dest: Square, kind: Kind, promotion_piece: Promotion) Move {
+        std.debug.assert(src != dest);
 
         return .{
-            .source = source,
-            .destination = destination,
+            .src = src,
+            .dest = dest,
             .kind = kind,
             .promotion_piece = promotion_piece,
         };
     }
 
-    /// Creates a normal move from `source` to `destination`.
-    pub inline fn normal(source: Square, destination: Square) Move {
-        return create(source, destination, .normal, .knight);
+    /// Creates a normal move from `src` to `dest`.
+    pub inline fn normal(src: Square, dest: Square) Move {
+        return create(src, dest, .normal, .knight);
     }
 
-    /// Creates an en passant capture from `source` to `destination`.
-    pub inline fn enPassant(source: Square, destination: Square) Move {
-        return create(source, destination, .en_passant, .knight);
+    /// Creates an en passant capture from `src` to `dest`.
+    pub inline fn enPassant(src: Square, dest: Square) Move {
+        return create(src, dest, .en_passant, .knight);
     }
 
     /// Creates a castle move as the king on `king_square` moving onto its castling rook on `rook_square`.
@@ -69,9 +69,9 @@ pub const Move = packed struct(u16) {
         return create(king_square, rook_square, .castle, .knight);
     }
 
-    /// Creates a promotion from `source` to `destination` into `promotion_piece`.
-    pub inline fn promotion(source: Square, destination: Square, promotion_piece: Promotion) Move {
-        return create(source, destination, .promotion, promotion_piece);
+    /// Creates a promotion from `src` to `dest` into `promotion_piece`.
+    pub inline fn promotion(src: Square, dest: Square, promotion_piece: Promotion) Move {
+        return create(src, dest, .promotion, promotion_piece);
     }
 
     /// Returns the piece type that `move` promotes to. Only valid for promotions.
@@ -94,13 +94,13 @@ pub const Move = packed struct(u16) {
     pub fn print(move: Move, chess960: bool, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         std.debug.assert(!move.isNull());
 
-        const source = move.source;
-        const destination: Square = if (move.kind == .castle and !chess960)
-            .fromCoords(if (source.less(move.destination)) .g else .c, source.rank())
+        const src = move.src;
+        const dest: Square = if (move.kind == .castle and !chess960)
+            .fromCoords(if (src.less(move.dest)) .g else .c, src.rank())
         else
-            move.destination;
+            move.dest;
 
-        try writer.print("{s}{s}", .{ @tagName(source), @tagName(destination) });
+        try writer.print("{s}{s}", .{ @tagName(src), @tagName(dest) });
 
         if (move.kind == .promotion)
             try writer.writeByte(move.promotionChar());

@@ -34,7 +34,6 @@ pub const TimeManager = @import("TimeManager.zig");
 
 // Utilities.
 pub const XorShift64Star = @import("random.zig").XorShift64Star;
-pub const ZobristKey = zobrist.ZobristKey;
 
 pub const Engine = @import("Engine.zig");
 pub const Output = @import("Output.zig");
