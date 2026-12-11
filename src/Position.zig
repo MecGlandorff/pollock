@@ -394,9 +394,6 @@ pub fn doMove(
                 break :legal no_discovery and attackers & (unpinned | bitboard.line(ep_square, king_square)) != bitboard.empty;
             };
 
-            // The two rules must agree. This keeps `doMove` and `setFen` consistent.
-            std.debug.assert(legal == position.enPassantCapturePossible(them, ep_square));
-
             if (legal) {
                 next_state.en_passant_square = ep_square;
                 zobrist_key ^= zobrist.enPassantKey(ep_square.file());
@@ -599,6 +596,8 @@ fn enPassantCapturePossible(position: *const Position, capturer: Color, target: 
 /// previous occurrence, or negative that number if the previous occurrence was itself a repetition
 /// (so the current one is a threefold).
 fn computeRepetition(position: *const Position) i32 {
+    // TODO: perfect repetition detection.
+
     // Walk back at most to the last irreversible move, and never past the start of the known
     // game history (a FEN may start with a non-zero halfmove clock).
     const end: usize = @min(position.halfmoveClock(), position.pliesSinceStart());

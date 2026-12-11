@@ -45,9 +45,9 @@ pub fn init(
     try engine.pool.resize(@intCast(engine.options.threads.value));
 }
 
-pub fn setFen(engine: *Engine, fen: []const u8) !void {
+pub fn setFen(engine: *Engine, fen: []const u8) ![]const u8 {
     engine.state_head = 0;
-    try engine.root_position.setFen(&engine.states[0], fen, engine.options.chess960.value);
+    return try engine.root_position.setFen(&engine.states[0], fen, engine.options.chess960.value);
 }
 
 pub fn setStartPosition(engine: *Engine) void {
@@ -62,11 +62,11 @@ pub fn setKiwipetePosition(engine: *Engine) void {
 
 /// For each move of `position ... moves ...`. Must not be called while searching.
 pub fn applyMove(engine: *Engine, move: Move) void {
-    const next = (engine.head + 1) % max_state_history;
+    const next = (engine.state_head + 1) % max_state_history;
 
     // `doMove` links `next.previous` to the old root, then `next` becomes the root.
     engine.root_position.doMove(move, &engine.states[next]);
-    engine.head = next;
+    engine.state_head = next;
 
     engine.root_position.plies_since_start = @min(engine.root_position.plies_since_start, 100);
 }

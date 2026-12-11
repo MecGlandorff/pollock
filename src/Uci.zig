@@ -2,12 +2,14 @@ const std = @import("std");
 
 const pollock = @import("pollock");
 const info = pollock.info;
-const search = pollock.search;
+const move_generation = pollock.move_generation;
 const perft_mod = pollock.perft;
+const search = pollock.search;
 
 const Engine = pollock.Engine;
 const Limits = pollock.Limits;
 const Move = pollock.Move;
+const MoveList = pollock.MoveList;
 const Output = pollock.Output;
 const Square = pollock.Square;
 
@@ -106,9 +108,7 @@ pub fn loop(uci: *Uci) !void {
             .ucinewgame => {
                 // TODO: uci.engine.newGame();
             },
-            .position => {
-                // TODO: uci.position(tokens);
-            },
+            .position => uci.position(&tokens),
             .go => uci.go(&tokens),
             .stop => uci.engine.stop(),
             .ponderhit => {
@@ -364,17 +364,71 @@ fn perft(uci: *Uci, tokens: *Tokens, divide: bool) void {
 }
 
 fn runPerft(uci: *Uci, depth: u8, do_divide: bool) void {
-    var position = uci.engine.root_position;
-    var state = position.state.*;
-    position.state = &state;
+    var pos = uci.engine.root_position;
+    var state = pos.state.*;
+    pos.state = &state;
 
     const writer = uci.output.lock();
     defer uci.output.unlock();
 
     const nodes = if (do_divide)
-        perft_mod.divide(&position, depth, writer, uci, writeMove) catch return
+        perft_mod.divide(&pos, depth, writer, uci, writeMove) catch return
     else
-        perft_mod.perft(&position, depth);
+        perft_mod.perft(&pos, depth);
 
     writer.print("Nodes searched: {d}\n", .{nodes}) catch {};
+}
+
+/// `position [startpos | fen <fen>] [moves <move>...]`. Falls back to the start position on error, since a
+/// half-applied command would leave the engine without a valid root.
+fn position(uci: *Uci, tokens: *Tokens) void {
+    if (uci.engine.shared.searching.load(.acquire))
+        return uci.infoString("position: search running", .{});
+
+    uci.setPosition(tokens) catch |err| {
+        uci.engine.setStartPosition();
+        uci.infoString("position failed: {s}", .{@errorName(err)});
+    };
+}
+
+fn setPosition(uci: *Uci, tokens: *Tokens) !void {
+    const engine = &uci.engine;
+    const kind = tokens.next() orelse return error.ExpectedStartKiwiOrFen;
+
+    if (std.mem.eql(u8, kind, "startpos")) {
+        engine.setStartPosition();
+    } else if (std.mem.eql(u8, kind, "kiwipete")) {
+        engine.setKiwipetePosition();
+    } else if (std.mem.eql(u8, kind, "fen")) {
+        // `setFen` needs the raw text and returns what follows the FEN, so re-tokenize from there.
+        const rest = try engine.setFen(std.mem.trimEnd(u8, tokens.rest(), " \t\r"));
+        tokens.* = std.mem.tokenizeAny(u8, rest, " \t\r");
+    } else {
+        return error.ExpectedStartKiwiOrFen;
+    }
+
+    const keyword = tokens.next() orelse return;
+    if (!std.mem.eql(u8, keyword, "moves"))
+        return error.ExpectedMoves;
+
+    while (tokens.next()) |text|
+        engine.applyMove(uci.findMove(text) orelse return error.IllegalMove);
+}
+
+/// Returns the legal move that `writeMove` writes as `text`. Reusing `writeMove` means both castling notations work.
+fn findMove(uci: *Uci, text: []const u8) ?Move {
+    var moves: MoveList = .{};
+    move_generation.generateLegalMoves(&uci.engine.root_position, &moves, .all);
+
+    for (moves.slice()) |move| {
+        var buffer: [5]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buffer);
+
+        uci.writeMove(&writer, move) catch unreachable;
+
+        if (std.mem.eql(u8, writer.buffered(), text))
+            return move;
+    }
+
+    return null;
 }

@@ -1,8 +1,8 @@
 //! Fixed-depth searches over a fixed position set. The node total is the bench signature: it changes only when search
 //! behaviour changes, so a pure speedup must leave it untouched.
 const std = @import("std");
-const p = @import("pollock");
-const search = p.search;
+const pollock = @import("pollock");
+const search = pollock.search;
 
 pub const default_depth = 10;
 
@@ -64,7 +64,7 @@ pub const Total = struct {
 };
 
 /// Searches every position from a cleared engine, so each result is independent of the others.
-pub fn run(io: std.Io, table: []search.Entry, net: ?*const p.wide_nnue.Network, depth: u8) !Total {
+pub fn run(io: std.Io, table: []search.Entry, net: ?*const pollock.wide_nnue.Network, depth: u8) !Total {
     var engine = search.Engine{ .io = io, .table = table };
     var total: Total = .{};
     for (positions) |fen| {
